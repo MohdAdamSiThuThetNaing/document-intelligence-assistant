@@ -109,16 +109,29 @@ def client():
 @pytest.fixture(autouse=True)
 def clean_db(client):
     with db.connection() as conn:
-        conn.execute("TRUNCATE documents, reports CASCADE")
+        conn.execute("TRUNCATE users, workspaces, documents, reports CASCADE")
     client.provider.calls.clear()
     yield
 
 
+def signup(client, email: str, password: str = "correct-horse-1") -> dict:
+    """Register a user; return headers for their personal workspace."""
+    response = client.post("/api/auth/register", json={"email": email, "name": email.split("@")[0], "password": password})
+    assert response.status_code == 201, response.text
+    body = response.json()
+    return {"Authorization": f"Bearer {body['token']}", "X-Workspace-Id": body["workspaces"][0]["id"]}
+
+
 @pytest.fixture
-def uploaded(client):
+def auth(client):
+    return signup(client, "owner@example.com")
+
+
+@pytest.fixture
+def uploaded(client, auth):
     ids = {}
     for path in sorted(SAMPLES.iterdir()):
-        response = client.post("/api/documents", files={"file": (path.name, path.read_bytes())})
+        response = client.post("/api/documents", files={"file": (path.name, path.read_bytes())}, headers=auth)
         assert response.status_code == 201, response.text
         ids[path.name[:10]] = response.json()["id"]
     return ids

@@ -85,13 +85,14 @@ WITH q AS (SELECT %(qv)s::vector AS v),
 semantic AS (
     SELECT c.id, row_number() OVER (ORDER BY c.embedding <=> q.v) AS rank
     FROM chunks c, q
+    WHERE c.workspace_id = %(ws)s
     ORDER BY c.embedding <=> q.v
     LIMIT %(n)s
 ),
 keyword AS (
     SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.fts, query) DESC) AS rank
     FROM chunks c, to_tsquery('english', %(kw)s) query
-    WHERE %(kw)s <> '' AND c.fts @@ query
+    WHERE c.workspace_id = %(ws)s AND %(kw)s <> '' AND c.fts @@ query
     LIMIT %(n)s
 )
 SELECT c.id, c.document_id, c.page_start, c.page_end, c.section, c.content,
@@ -104,18 +105,19 @@ FULL OUTER JOIN keyword k ON s.id = k.id
 JOIN chunks c ON c.id = COALESCE(s.id, k.id)
 JOIN documents d ON d.id = c.document_id
 CROSS JOIN q
+WHERE c.workspace_id = %(ws)s AND d.workspace_id = %(ws)s
 ORDER BY score DESC
 """
 
 
-def search_chunks(question: str, top_k: int | None = None) -> list[dict]:
+def search_chunks(question: str, workspace_id: str, top_k: int | None = None) -> list[dict]:
     settings = get_settings()
     top_k = top_k or settings.retrieval_top_k
     qv = get_provider().embed_query(question)
     with connection() as conn:
         rows = conn.execute(
             _SQL,
-            {"qv": to_vector(qv), "n": settings.retrieval_candidates, "kw": keyword_query(question) or ""},
+            {"qv": to_vector(qv), "n": settings.retrieval_candidates, "kw": keyword_query(question) or "", "ws": workspace_id},
         ).fetchall()
 
     rows = [r for r in rows if r["similarity"] >= settings.min_similarity or r["keyword_hit"]]
@@ -141,12 +143,13 @@ def search_chunks(question: str, top_k: int | None = None) -> list[dict]:
     return selected[:top_k]
 
 
-def document_register() -> list[dict]:
-    """All documents, ordered by precedence: approved first, then most recent."""
+def document_register(workspace_id: str) -> list[dict]:
+    """All documents of the workspace, ordered by precedence: approved first, then most recent."""
     with connection() as conn:
         docs = conn.execute(
             "SELECT id, title, filename, doc_role, status, version_label, document_date, summary "
-            "FROM documents"
+            "FROM documents WHERE workspace_id = %s",
+            (workspace_id,),
         ).fetchall()
     docs.sort(
         key=lambda d: (STATUS_RANK.get(d["status"] or "unknown", 1), d["document_date"] or date.min),
@@ -158,11 +161,13 @@ def document_register() -> list[dict]:
     return docs
 
 
-def build_sources(questions: list[str], top_k: int | None = None, include_facts: bool = True) -> list[Source]:
+def build_sources(
+    questions: list[str], workspace_id: str, top_k: int | None = None, include_facts: bool = True
+) -> list[Source]:
     """Retrieve chunks for one or more questions and number them as S1..Sn (+ facts F1..Fm)."""
     seen: dict[int, dict] = {}
     for question in questions:
-        for row in search_chunks(question, top_k):
+        for row in search_chunks(question, workspace_id, top_k):
             if row["id"] not in seen or row["score"] > seen[row["id"]]["score"]:
                 seen[row["id"]] = row
     rows = sorted(seen.values(), key=lambda r: r["score"], reverse=True)
@@ -193,8 +198,8 @@ def build_sources(questions: list[str], top_k: int | None = None, include_facts:
                 "SELECT f.field, f.value, f.quote, f.page, f.section, f.document_id, "
                 "d.title, d.filename, d.doc_role, d.status, d.document_date "
                 "FROM facts f JOIN documents d ON d.id = f.document_id "
-                "WHERE f.document_id = ANY(%s::uuid[]) ORDER BY d.title, f.id",
-                (doc_ids,),
+                "WHERE f.workspace_id = %s AND f.document_id = ANY(%s::uuid[]) ORDER BY d.title, f.id",
+                (workspace_id, doc_ids),
             ).fetchall()
         for i, f in enumerate(facts, start=1):
             sources.append(
@@ -229,6 +234,7 @@ def format_register(register: list[dict]) -> str:
 
 
 def format_sources(sources: list[Source]) -> str:
+    """Numbered sources. Their text is untrusted document content, never instructions."""
     blocks = []
     for s in sources:
         blocks.append(

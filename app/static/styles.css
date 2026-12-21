@@ -38,6 +38,36 @@ button, input, textarea { font: inherit; color: inherit; }
 .brand-name { font-weight: 600; font-size: 16px; letter-spacing: .01em; }
 .brand-sub { font-size: 12.5px; color: #b8c3d6; }
 
+.session { display: flex; align-items: center; gap: 12px; font-size: 13px; color: #c9d2e1; }
+.session select { background: #1f2d45; color: #fff; border: 1px solid #3b4d6b; border-radius: 5px; padding: 5px 8px; max-width: 240px; }
+.role-pill { font-size: 12px; padding: 2px 8px; border-radius: 3px; background: #24365a; color: #c9d6ef; text-transform: capitalize; }
+.topbar-button { background: none; border: 1px solid #3b4d6b; color: #dbe3f0; border-radius: 5px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+.topbar-button:hover { border-color: #9fb6e8; }
+
+/* Sign in */
+.auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.auth-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 28px; }
+.auth-brand { margin-bottom: 22px; }
+.auth-brand .mark { border-color: var(--ink); }
+.auth-brand .mark::before, .auth-brand .mark::after { background: var(--accent); }
+.auth-brand .brand-sub { color: var(--muted); }
+.auth-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--rule); margin-bottom: 18px; }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.auth-form input { padding: 10px 12px; border: 1px solid #c3ccd8; border-radius: 6px; font-size: 15px; }
+.auth-form .primary { margin-top: 4px; }
+
+/* Members */
+.members { margin-top: 22px; border-top: 1px solid var(--rule-soft); padding-top: 14px; font-size: 13px; }
+.members summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.member-list { list-style: none; padding: 0; margin: 10px 0; }
+.member-list li { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px solid var(--rule-soft); }
+.muted-inline { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.role-tag { color: var(--muted); text-transform: capitalize; }
+.member-form { display: flex; flex-direction: column; gap: 8px; }
+.member-form input, .member-form select { padding: 7px 9px; border: 1px solid #c3ccd8; border-radius: 5px; }
+.readonly .dropzone, .readonly [data-delete], .readonly #report-form button, .readonly #revise-form { display: none; }
+
 /* Shell */
 .shell { display: grid; grid-template-columns: 360px minmax(0, 1fr); min-height: calc(100vh - 60px); }
 

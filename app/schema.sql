@@ -3,6 +3,30 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+-- ------------------------------------------------------------------ users and workspaces
+CREATE TABLE IF NOT EXISTS users (
+    id             uuid PRIMARY KEY,
+    email          text NOT NULL UNIQUE,
+    name           text NOT NULL,
+    password_hash  text NOT NULL,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id          uuid PRIMARY KEY,
+    name        text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- A user's role inside one workspace: owner > editor > viewer.
+CREATE TABLE IF NOT EXISTS memberships (
+    user_id       uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workspace_id  uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    role          text NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, workspace_id)
+);
+
 CREATE TABLE IF NOT EXISTS documents (
     id                uuid PRIMARY KEY,
     filename          text NOT NULL,
@@ -68,3 +92,23 @@ CREATE TABLE IF NOT EXISTS report_messages (
     content     text NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- ------------------------------------------------------------------ workspace isolation
+-- Every row of document data belongs to exactly one workspace. Queries always filter on it.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES workspaces(id) ON DELETE CASCADE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS uploaded_by uuid REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE chunks    ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES workspaces(id) ON DELETE CASCADE;
+ALTER TABLE facts     ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES workspaces(id) ON DELETE CASCADE;
+ALTER TABLE reports   ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES workspaces(id) ON DELETE CASCADE;
+ALTER TABLE reports   ADD COLUMN IF NOT EXISTS created_by uuid REFERENCES users(id) ON DELETE SET NULL;
+
+-- Data created before workspaces existed has no owner and is removed.
+DELETE FROM documents WHERE workspace_id IS NULL;
+DELETE FROM reports WHERE workspace_id IS NULL;
+
+-- The same file may be uploaded to different workspaces, but only once per workspace.
+ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_file_hash_key;
+CREATE UNIQUE INDEX IF NOT EXISTS documents_workspace_hash ON documents (workspace_id, file_hash);
+CREATE INDEX IF NOT EXISTS chunks_workspace_id ON chunks (workspace_id);
+CREATE INDEX IF NOT EXISTS facts_workspace_id ON facts (workspace_id);
+CREATE INDEX IF NOT EXISTS reports_workspace_id ON reports (workspace_id);

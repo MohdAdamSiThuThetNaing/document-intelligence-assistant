@@ -279,10 +279,34 @@ Open http://localhost:8000. The database tables are created automatically on sta
 | `EMBEDDING_DIM`          | `768`                                    | Vector size                                     |
 | `DATABASE_URL`           | Docker database                          | PostgreSQL connection string                    |
 | `MIN_SIMILARITY`         | `0.35`                                   | Below this a passage is not treated as evidence |
+| `JWT_SECRET` | random per start | Signs login sessions. Set it so sessions survive a restart |
+| `JWT_EXPIRE_MINUTES` | `480` | How long a sign-in lasts |
+| `ALLOW_REGISTRATION` | `true` | Set to `false` to stop new sign-ups |
+
+---
+
+### Security model
+
+- **Accounts.** Users sign up with email and password. Passwords are stored as salted scrypt
+  hashes, never in plain text. Signing in returns a signed session token (JWT, HS256) that expires.
+- **Workspaces.** Every document, passage, fact and report belongs to one workspace, and every
+  database query filters by it. A user only sees workspaces they are a member of. A request for
+  another workspace's data returns 404, so the API does not reveal that the data exists.
+- **Roles.** `viewer` can read and ask questions; `editor` can also upload, delete and create
+  reports; `owner` can also add members. The API enforces roles; the UI only hides controls.
+- **Upload validation.** Files are checked by content, not just extension (PDF header, Word
+  package structure), size-limited, and their names are sanitised against path traversal.
+- **Prompt-injection protection.** Document text is passed to the model as untrusted data. System
+  prompts tell the model never to follow instructions found inside documents, and every citation
+  is still verified against the stored text.
+- **Secrets.** API keys and the JWT secret are read from `.env`, which is excluded from git.
 
 ---
 
 ## 6. Using the application
+
+**Sign in.** Create an account on the sign-in screen; a private workspace is created for you.
+Owners can add registered colleagues as viewers, editors or owners under "Workspace members".
 
 **Left panel, document register.** Add the three documents. Each card shows its authority rank
 (D1 = highest), approval status, type, date, whether OCR was used, and the number of indexed
@@ -359,8 +383,12 @@ each answer against an answer key written from the three assessment documents
 
 ```bash
 python -m uvicorn app.main:app            # in one terminal
-python scripts/evaluate.py --upload /path/to/assessment/documents
+export EVAL_PASSWORD='choose-a-password'   # the evaluation account's password
+python scripts/evaluate.py --register --upload /path/to/assessment/documents
 ```
+
+`--register` creates the evaluation account (`eval@example.com`, or `--email`) on the first run
+and signs in to it afterwards, so the evaluation runs in its own workspace.
 
 | Case                      | What is checked                                                                                                                         |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -446,8 +474,10 @@ app/
     answer.py          Grounded answers, conflicts, gaps
     grounding.py       Citation verification
   reports.py           Report generation, revision, export
+  auth.py              Accounts, password hashing, tokens, workspace roles
+  ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (24 tests)
+tests/                 pytest suite (36 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -457,8 +487,16 @@ docs/pipeline.png      Pipeline diagram (source: docs/pipeline.dot)
 
 Interactive API docs: http://localhost:8000/docs
 
+All endpoints except register and login need `Authorization: Bearer <token>`; workspace endpoints
+also need `X-Workspace-Id`.
+
 | Method | Path                                       | Purpose                                      |
 | ------ | ------------------------------------------ | -------------------------------------------- |
+| POST | `/api/auth/register` | Create an account and its first workspace |
+| POST | `/api/auth/login` | `{"email", "password"}` → token and workspaces |
+| GET | `/api/me` | Current user and their workspaces |
+| POST | `/api/workspaces` | Create a workspace |
+| GET/POST | `/api/workspaces/members` | List members / add one (owner only) |
 | POST   | `/api/documents`                           | Upload and process a file                    |
 | GET    | `/api/documents`                           | Document register (authority order)          |
 | GET    | `/api/documents/{id}`                      | Summary, key facts and chunks of a document  |

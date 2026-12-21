@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -73,10 +74,33 @@ def check_case(case: dict, answer: dict) -> list[tuple[str, bool, str]]:
     return checks
 
 
+# Set by sign_in(): Authorization and X-Workspace-Id for every request.
+SESSION: dict[str, str] = {}
+
+
 def _request(url: str, data: bytes | None = None, headers: dict | None = None, timeout: int = 180) -> dict:
-    req = urllib.request.Request(url, data=data, headers=headers or {}, method="POST" if data else "GET")
+    req = urllib.request.Request(url, data=data, headers={**SESSION, **(headers or {})}, method="POST" if data else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read() or b"null")
+
+
+def sign_in(base_url: str, email: str, password: str, register: bool) -> str:
+    """Log in (or create the account first) and remember the session headers."""
+    def post(path: str, payload: dict) -> dict:
+        return _request(f"{base_url}{path}", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+
+    if register:
+        try:
+            body = post("/api/auth/register", {"email": email, "name": "Evaluation", "password": password})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:  # 409 = account already exists, so just log in
+                raise
+            body = post("/api/auth/login", {"email": email, "password": password})
+    else:
+        body = post("/api/auth/login", {"email": email, "password": password})
+    workspace = body["workspaces"][0]
+    SESSION.update({"Authorization": f"Bearer {body['token']}", "X-Workspace-Id": workspace["id"]})
+    return workspace["name"]
 
 
 def ask(base_url: str, question: str) -> dict:
@@ -166,8 +190,14 @@ def main() -> int:
     parser.add_argument("--cases", type=Path, default=ROOT / "eval" / "assessment_cases.json")
     parser.add_argument("--upload", type=Path, help="Folder of documents to upload before evaluating")
     parser.add_argument("--delay", type=float, default=2.0, help="Seconds between questions (rate limits)")
+    parser.add_argument("--email", default=os.environ.get("EVAL_EMAIL", "eval@example.com"))
+    parser.add_argument("--password", default=os.environ.get("EVAL_PASSWORD"), help="Or set EVAL_PASSWORD")
+    parser.add_argument("--register", action="store_true", help="Create the evaluation account if it does not exist")
     args = parser.parse_args()
     base_url = args.base_url.rstrip("/")
+    if not args.password:
+        parser.error("give --password or set EVAL_PASSWORD")
+    print(f"Signed in to workspace: {sign_in(base_url, args.email, args.password, args.register)}")
 
     if args.upload:
         for path in sorted(args.upload.iterdir()):

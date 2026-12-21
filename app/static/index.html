@@ -14,6 +14,36 @@
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
+<section id="auth" class="auth" hidden>
+  <div class="auth-card">
+    <div class="brand auth-brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <div class="brand-name">Document Intelligence</div>
+        <div class="brand-sub">Research assistant for project documents</div>
+      </div>
+    </div>
+    <div class="auth-tabs" role="tablist">
+      <button class="mode active" id="auth-tab-login" role="tab" aria-selected="true">Sign in</button>
+      <button class="mode" id="auth-tab-register" role="tab" aria-selected="false">Create account</button>
+    </div>
+    <form id="login-form" class="auth-form">
+      <label>Email<input type="email" id="login-email" autocomplete="username" required></label>
+      <label>Password<input type="password" id="login-password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Sign in</button>
+    </form>
+    <form id="register-form" class="auth-form" hidden>
+      <label>Name<input type="text" id="register-name" autocomplete="name" required></label>
+      <label>Email<input type="email" id="register-email" autocomplete="username" required></label>
+      <label>Password<input type="password" id="register-password" autocomplete="new-password" minlength="8" required></label>
+      <p class="hint">At least 8 characters. A private workspace is created for you.</p>
+      <button type="submit" class="primary">Create account</button>
+    </form>
+    <div id="auth-error" class="status error" aria-live="polite"></div>
+  </div>
+</section>
+
+<div id="app" hidden>
 <header class="topbar">
   <div class="brand">
     <span class="mark" aria-hidden="true"></span>
@@ -21,6 +51,13 @@
       <div class="brand-name">Document Intelligence</div>
       <div class="brand-sub">Research assistant for project documents</div>
     </div>
+  </div>
+  <div class="session">
+    <label class="sr-only" for="workspace-select">Workspace</label>
+    <select id="workspace-select"></select>
+    <span id="role-pill" class="role-pill"></span>
+    <span id="user-name" class="user-name"></span>
+    <button id="logout" class="topbar-button">Sign out</button>
   </div>
 </header>
 
@@ -39,6 +76,23 @@
     <div id="upload-status" class="upload-status" aria-live="polite"></div>
 
     <ol id="documents" class="doc-list"></ol>
+
+    <details class="members" id="members-panel">
+      <summary>Workspace members</summary>
+      <ul id="members" class="member-list"></ul>
+      <form id="member-form" class="member-form" hidden>
+        <label class="sr-only" for="member-email">Email</label>
+        <input type="email" id="member-email" placeholder="colleague@example.com" required>
+        <label class="sr-only" for="member-role">Role</label>
+        <select id="member-role">
+          <option value="viewer">Viewer: read and ask</option>
+          <option value="editor">Editor: also upload and report</option>
+          <option value="owner">Owner: also manage members</option>
+        </select>
+        <button type="submit" class="ghost">Add member</button>
+        <div id="member-status" class="hint" aria-live="polite"></div>
+      </form>
+    </details>
   </aside>
 
   <main class="workspace">
@@ -90,8 +144,8 @@
           <div class="paper-bar">
             <span id="report-version"></span>
             <div class="paper-actions">
-              <a id="export-docx" class="ghost">Download Word</a>
-              <a id="export-md" class="ghost">Download Markdown</a>
+              <button type="button" id="export-docx" class="ghost">Download Word</button>
+              <button type="button" id="export-md" class="ghost">Download Markdown</button>
             </div>
           </div>
           <div id="report-body" class="prose"></div>
@@ -116,6 +170,8 @@
       </div>
     </section>
   </main>
+</div>
+
 </div>
 
 <script src="/static/app.js"></script>

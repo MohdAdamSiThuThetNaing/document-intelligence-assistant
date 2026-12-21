@@ -7,16 +7,20 @@ from datetime import date
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import reports
+from app.auth import (
+    Context, authenticate, create_token, create_user, current_user, require_role, workspaces_for,
+)
 from app.config import get_settings
 from app.db import close_pool, connection, init_schema
 from app.ingestion.extract import ExtractionError
 from app.ingestion.pipeline import DuplicateDocument, ingest
+from app.ingestion.validation import UploadRejected, validate_upload
 from app.llm import LLMError
 from app.rag.answer import answer_question
 from app.rag.retrieve import STATUS_RANK
@@ -48,6 +52,31 @@ class ReviseRequest(BaseModel):
     instruction: str = Field(min_length=2, max_length=2000)
 
 
+class RegisterRequest(BaseModel):
+    email: str = Field(max_length=200)
+    name: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+class WorkspaceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class MemberRequest(BaseModel):
+    email: str = Field(max_length=200)
+    role: str = Field(pattern="^(owner|editor|viewer)$")
+
+
+Viewer = Depends(require_role("viewer"))
+Editor = Depends(require_role("editor"))
+Owner = Depends(require_role("owner"))
+
+
 @app.exception_handler(LLMError)
 async def llm_error(_, exc: LLMError):
     log.exception("LLM error")
@@ -71,34 +100,96 @@ def health():
     return {"status": "ok"}
 
 
+# --------------------------------------------------------------------------- auth
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(body: RegisterRequest):
+    if not get_settings().allow_registration:
+        raise HTTPException(403, "Self-registration is disabled. Ask an administrator for an account.")
+    user = create_user(body.email, body.name, body.password)
+    return {"token": create_token(user["id"]), "user": user, "workspaces": workspaces_for(user["id"])}
+
+
+@app.post("/api/auth/login")
+def login(body: LoginRequest):
+    user = authenticate(body.email, body.password)
+    return {"token": create_token(user["id"]), "user": user, "workspaces": workspaces_for(user["id"])}
+
+
+@app.get("/api/me")
+def me(user: dict = Depends(current_user)):
+    return {"user": user, "workspaces": workspaces_for(user["id"])}
+
+
+# --------------------------------------------------------------------------- workspaces
+
+
+@app.post("/api/workspaces", status_code=201)
+def create_workspace(body: WorkspaceRequest, user: dict = Depends(current_user)):
+    import uuid
+
+    workspace_id = str(uuid.uuid4())
+    with connection() as conn, conn.transaction():
+        conn.execute("INSERT INTO workspaces (id, name) VALUES (%s,%s)", (workspace_id, body.name.strip()))
+        conn.execute(
+            "INSERT INTO memberships (user_id, workspace_id, role) VALUES (%s,%s,'owner')", (user["id"], workspace_id)
+        )
+    return {"id": workspace_id, "name": body.name.strip(), "role": "owner"}
+
+
+@app.get("/api/workspaces/members")
+def list_members(ctx: Context = Viewer):
+    with connection() as conn:
+        return conn.execute(
+            "SELECT u.email, u.name, m.role FROM memberships m JOIN users u ON u.id = m.user_id "
+            "WHERE m.workspace_id = %s ORDER BY m.created_at",
+            (ctx.workspace_id,),
+        ).fetchall()
+
+
+@app.post("/api/workspaces/members", status_code=201)
+def add_member(body: MemberRequest, ctx: Context = Owner):
+    with connection() as conn:
+        user = conn.execute("SELECT id FROM users WHERE email = %s", (body.email.strip().lower(),)).fetchone()
+        if user is None:
+            raise HTTPException(404, "No account uses this email. Ask the person to register first.")
+        conn.execute(
+            "INSERT INTO memberships (user_id, workspace_id, role) VALUES (%s,%s,%s) "
+            "ON CONFLICT (user_id, workspace_id) DO UPDATE SET role = EXCLUDED.role",
+            (user["id"], ctx.workspace_id, body.role),
+        )
+    return {"email": body.email.strip().lower(), "role": body.role}
+
+
 # --------------------------------------------------------------------------- documents
 
 
 @app.post("/api/documents", status_code=201)
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(file: UploadFile = File(...), ctx: Context = Editor):
     data = await file.read()
-    if len(data) > get_settings().max_upload_mb * 1024 * 1024:
-        raise HTTPException(413, f"File is larger than {get_settings().max_upload_mb} MB.")
-    if not data:
-        raise HTTPException(400, "The file is empty.")
     try:
-        document_id = ingest(file.filename or "upload", data)
+        filename, _file_type = validate_upload(file.filename or "upload", data)
+        document_id = ingest(filename, data, ctx.workspace_id, ctx.user_id)
+    except UploadRejected as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except DuplicateDocument as dup:
-        raise HTTPException(409, f"This file was already uploaded (document {dup.document_id}).") from None
+        raise HTTPException(409, f"This file is already in the workspace (document {dup.document_id}).") from None
     except ExtractionError as exc:
         raise HTTPException(422, str(exc)) from None
-    return get_document(document_id)
+    return get_document(document_id, ctx)
 
 
 @app.get("/api/documents")
-def list_documents():
+def list_documents(ctx: Context = Viewer):
     with connection() as conn:
         docs = conn.execute(
             """SELECT d.id, d.filename, d.file_type, d.title, d.doc_role, d.status, d.version_label,
                       d.document_date, d.page_count, d.ocr_pages, d.extraction_method, d.created_at,
                       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count,
                       (SELECT count(*) FROM facts f WHERE f.document_id = d.id) AS fact_count
-               FROM documents d"""
+               FROM documents d WHERE d.workspace_id = %s""",
+            (ctx.workspace_id,),
         ).fetchall()
     # Same authority order the answers use: approved first, then most recent.
     docs.sort(key=lambda d: (STATUS_RANK.get(d["status"] or "unknown", 1), d["document_date"] or date.min), reverse=True)
@@ -108,9 +199,11 @@ def list_documents():
 
 
 @app.get("/api/documents/{document_id}")
-def get_document(document_id: str):
+def get_document(document_id: str, ctx: Context = Viewer):
     with connection() as conn:
-        doc = conn.execute("SELECT * FROM documents WHERE id = %s", (document_id,)).fetchone()
+        doc = conn.execute(
+            "SELECT * FROM documents WHERE id = %s AND workspace_id = %s", (document_id, ctx.workspace_id)
+        ).fetchone()
         if doc is None:
             raise HTTPException(404, "Document not found.")
         doc["facts"] = conn.execute(
@@ -127,9 +220,11 @@ def get_document(document_id: str):
 
 
 @app.delete("/api/documents/{document_id}", status_code=204)
-def delete_document(document_id: str):
+def delete_document(document_id: str, ctx: Context = Editor):
     with connection() as conn:
-        result = conn.execute("DELETE FROM documents WHERE id = %s", (document_id,))
+        result = conn.execute(
+            "DELETE FROM documents WHERE id = %s AND workspace_id = %s", (document_id, ctx.workspace_id)
+        )
     if result.rowcount == 0:
         raise HTTPException(404, "Document not found.")
     return Response(status_code=204)
@@ -139,50 +234,50 @@ def delete_document(document_id: str):
 
 
 @app.post("/api/ask")
-def ask(body: AskRequest):
-    return answer_question(body.question)
+def ask(body: AskRequest, ctx: Context = Viewer):
+    return answer_question(body.question, ctx.workspace_id)
 
 
 # --------------------------------------------------------------------------- reports
 
 
 @app.post("/api/reports", status_code=201)
-def create_report(body: ReportRequest):
+def create_report(body: ReportRequest, ctx: Context = Editor):
     try:
-        return reports.generate_report(body.request)
+        return reports.generate_report(ctx.workspace_id, ctx.user_id, body.request)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
 
 
 @app.get("/api/reports")
-def list_reports():
-    return reports.list_reports()
+def list_reports(ctx: Context = Viewer):
+    return reports.list_reports(ctx.workspace_id)
 
 
 @app.get("/api/reports/{report_id}")
-def get_report(report_id: str):
-    report = reports.get_report(report_id)
+def get_report(report_id: str, ctx: Context = Viewer):
+    report = reports.get_report(report_id, ctx.workspace_id)
     if report is None:
         raise HTTPException(404, "Report not found.")
     return report
 
 
 @app.post("/api/reports/{report_id}/messages")
-def revise_report(report_id: str, body: ReviseRequest):
+def revise_report(report_id: str, body: ReviseRequest, ctx: Context = Editor):
     try:
-        return reports.revise_report(report_id, body.instruction)
+        return reports.revise_report(report_id, body.instruction, ctx.workspace_id)
     except KeyError:
         raise HTTPException(404, "Report not found.") from None
 
 
 @app.get("/api/reports/{report_id}/export")
-def export_report(report_id: str, format: str = "md"):
-    report = reports.get_report(report_id)
+def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
+    report = reports.get_report(report_id, ctx.workspace_id)
     if report is None:
         raise HTTPException(404, "Report not found.")
     if format == "docx":
         return Response(
-            reports.report_to_docx(report_id),
+            reports.report_to_docx(report_id, ctx.workspace_id),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": 'attachment; filename="report.docx"'},
         )

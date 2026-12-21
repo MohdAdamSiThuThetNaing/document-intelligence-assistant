@@ -37,6 +37,12 @@ class Settings(BaseSettings):
 
     max_upload_mb: int = 25
 
+    # Authentication. Set JWT_SECRET in .env; without it a random secret is generated at
+    # start-up, which signs everyone out whenever the server restarts.
+    jwt_secret: str | None = None
+    jwt_expire_minutes: int = 8 * 60
+    allow_registration: bool = True
+
 
 @lru_cache
 def get_settings() -> Settings:

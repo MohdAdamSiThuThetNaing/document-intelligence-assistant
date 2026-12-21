@@ -4,8 +4,27 @@ function esc(text) {
   return String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// ---------------------------------------------------------------- session
+
+const session = { token: null, user: null, workspaces: [], workspaceId: null };
+
+function store(key, value) {
+  try { value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (_) { /* storage unavailable */ }
+}
+function load(key) {
+  try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+
+function authHeaders() {
+  const h = {};
+  if (session.token) h.Authorization = `Bearer ${session.token}`;
+  if (session.workspaceId) h["X-Workspace-Id"] = session.workspaceId;
+  return h;
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, options);
+  const res = await fetch(path, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
+  if (res.status === 401 && !path.startsWith("/api/auth/")) { signOut("Your session has ended. Please sign in again."); throw new Error("Please sign in."); }
   if (!res.ok) {
     let message = await res.text();
     try { message = JSON.parse(message).detail ?? message; } catch (_) { /* plain text */ }
@@ -252,8 +271,8 @@ function renderReport(r) {
   $("#report-empty").hidden = true;
   $("#report").hidden = false;
   $("#report-version").textContent = `Version ${r.version}${r.updated_at ? ` · updated ${new Date(r.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`;
-  $("#export-md").href = `/api/reports/${r.id}/export?format=md`;
-  $("#export-docx").href = `/api/reports/${r.id}/export?format=docx`;
+  $("#export-md").dataset.url = `/api/reports/${r.id}/export?format=md`;
+  $("#export-docx").dataset.url = `/api/reports/${r.id}/export?format=docx`;
   $("#report-body").innerHTML = renderMarkdown(r.markdown);
   $("#report-chat").innerHTML = r.messages.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("");
   const chat = $("#report-chat");
@@ -296,4 +315,127 @@ document.querySelectorAll(".revise-suggestion").forEach((s) => s.addEventListene
   reviseReport();
 }));
 
-loadDocuments().catch((err) => { $("#documents").innerHTML = `<li class="register-empty">${esc(err.message)}</li>`; });
+// Downloads go through fetch so the session token is sent (a plain link cannot send it).
+async function download(url, filename) {
+  const res = await fetch(url, { headers: authHeaders() });
+  if (!res.ok) { alertBox(await res.text()); return; }
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function alertBox(message) { $("#report-status").classList.add("error"); $("#report-status").textContent = message; }
+$("#export-docx").addEventListener("click", () => download($("#export-docx").dataset.url, "report.docx"));
+$("#export-md").addEventListener("click", () => download($("#export-md").dataset.url, "report.md"));
+
+// ---------------------------------------------------------------- sign in / workspaces
+
+function showAuthTab(name) {
+  const login = name === "login";
+  $("#login-form").hidden = !login;
+  $("#register-form").hidden = login;
+  $("#auth-tab-login").classList.toggle("active", login);
+  $("#auth-tab-register").classList.toggle("active", !login);
+  $("#auth-tab-login").setAttribute("aria-selected", String(login));
+  $("#auth-tab-register").setAttribute("aria-selected", String(!login));
+  $("#auth-error").textContent = "";
+}
+$("#auth-tab-login").addEventListener("click", () => showAuthTab("login"));
+$("#auth-tab-register").addEventListener("click", () => showAuthTab("register"));
+
+function currentRole() {
+  return (session.workspaces.find((w) => w.id === session.workspaceId) || {}).role || "viewer";
+}
+
+function startSession(body) {
+  session.token = body.token || session.token;
+  session.user = body.user;
+  session.workspaces = body.workspaces;
+  const saved = load("workspaceId");
+  session.workspaceId = session.workspaces.some((w) => w.id === saved) ? saved : session.workspaces[0]?.id;
+  store("token", session.token);
+  store("workspaceId", session.workspaceId);
+  $("#auth").hidden = true;
+  $("#app").hidden = false;
+  $("#user-name").textContent = session.user.name || session.user.email;
+  $("#workspace-select").innerHTML = session.workspaces.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("");
+  $("#workspace-select").value = session.workspaceId;
+  enterWorkspace();
+}
+
+function enterWorkspace() {
+  const role = currentRole();
+  $("#role-pill").textContent = role;
+  document.body.classList.toggle("readonly", role === "viewer");
+  $("#member-form").hidden = role !== "owner";
+  $("#answer").innerHTML = '<div class="empty"><p>Answers come only from the documents in this workspace\'s register.</p></div>';
+  $("#report").hidden = true;
+  $("#report-empty").hidden = false;
+  currentReport = null;
+  loadDocuments().catch((err) => { $("#documents").innerHTML = `<li class="register-empty">${esc(err.message)}</li>`; });
+  loadMembers();
+}
+
+function signOut(message) {
+  session.token = null; session.user = null; session.workspaces = []; session.workspaceId = null;
+  store("token", null);
+  $("#app").hidden = true;
+  $("#auth").hidden = false;
+  $("#auth-error").textContent = message || "";
+}
+
+$("#workspace-select").addEventListener("change", (e) => {
+  session.workspaceId = e.target.value;
+  store("workspaceId", session.workspaceId);
+  enterWorkspace();
+});
+$("#logout").addEventListener("click", () => signOut());
+
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const button = e.submitter;
+  busy(button, true, "Signing in…");
+  try { startSession(await jsonPost("/api/auth/login", { email: $("#login-email").value, password: $("#login-password").value })); $("#login-password").value = ""; }
+  catch (err) { $("#auth-error").textContent = err.message; }
+  busy(button, false);
+});
+
+$("#register-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const button = e.submitter;
+  if ($("#register-password").value.length < 8) { $("#auth-error").textContent = "Use a password of at least 8 characters."; return; }
+  busy(button, true, "Creating account…");
+  try {
+    startSession(await jsonPost("/api/auth/register", { name: $("#register-name").value, email: $("#register-email").value, password: $("#register-password").value }));
+    $("#register-password").value = "";
+  } catch (err) { $("#auth-error").textContent = err.message; }
+  busy(button, false);
+});
+
+async function loadMembers() {
+  try {
+    const members = await api("/api/workspaces/members");
+    $("#members").innerHTML = members.map((m) => `<li><span>${esc(m.name)} <span class="muted-inline">${esc(m.email)}</span></span><span class="role-tag">${esc(m.role)}</span></li>`).join("");
+  } catch (_) { $("#members").innerHTML = ""; }
+}
+
+$("#member-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const status = $("#member-status");
+  try {
+    const m = await jsonPost("/api/workspaces/members", { email: $("#member-email").value, role: $("#member-role").value });
+    status.textContent = `${m.email} added as ${m.role}.`;
+    $("#member-email").value = "";
+    loadMembers();
+  } catch (err) { status.textContent = err.message; }
+});
+
+// Restore the previous session if the token is still valid.
+(async () => {
+  session.token = load("token");
+  if (!session.token) { signOut(); return; }
+  try { startSession(await api("/api/me")); }
+  catch (_) { signOut(); }
+})();
