@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==8.4.2
+httpx==0.29.0
+reportlab==5.0.1

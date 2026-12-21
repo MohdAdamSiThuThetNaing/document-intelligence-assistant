@@ -1,0 +1,70 @@
+-- Schema for the Document Intelligence & Research Assistant.
+-- {dim} is replaced with EMBEDDING_DIM at start-up.
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS documents (
+    id                uuid PRIMARY KEY,
+    filename          text NOT NULL,
+    file_type         text NOT NULL,              -- pdf | docx
+    file_hash         text NOT NULL UNIQUE,       -- sha256, prevents duplicate uploads
+    title             text,
+    doc_role          text,                       -- proposal | project_update | risk_register | other
+    status            text,                       -- draft | proposed | approved | superseded | unknown
+    version_label     text,
+    document_date     date,
+    project_name      text,
+    summary           text,
+    page_count        int,
+    ocr_pages         int[] NOT NULL DEFAULT '{}',
+    extraction_method text,                       -- native | ocr | mixed
+    created_at        timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id           bigserial PRIMARY KEY,
+    document_id  uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    chunk_index  int NOT NULL,
+    page_start   int,
+    page_end     int,
+    section      text,
+    content      text NOT NULL,
+    embedding    vector({dim}) NOT NULL,
+    fts          tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+);
+
+CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw
+    ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS chunks_fts_gin ON chunks USING gin (fts);
+CREATE INDEX IF NOT EXISTS chunks_document_id ON chunks (document_id);
+
+-- Key facts extracted at ingestion time (budget, completion date, manager, ...).
+CREATE TABLE IF NOT EXISTS facts (
+    id           bigserial PRIMARY KEY,
+    document_id  uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    field        text NOT NULL,
+    value        text NOT NULL,
+    quote        text,
+    page         int,
+    section      text
+);
+CREATE INDEX IF NOT EXISTS facts_document_id ON facts (document_id);
+
+CREATE TABLE IF NOT EXISTS reports (
+    id          uuid PRIMARY KEY,
+    title       text NOT NULL,
+    request     text,
+    content     jsonb NOT NULL,
+    sources     jsonb NOT NULL DEFAULT '[]',
+    version     int NOT NULL DEFAULT 1,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS report_messages (
+    id          bigserial PRIMARY KEY,
+    report_id   uuid NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    role        text NOT NULL,                     -- user | assistant
+    content     text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
