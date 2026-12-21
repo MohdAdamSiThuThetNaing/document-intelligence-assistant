@@ -191,6 +191,7 @@ function sourceCard(c) {
       <span class="source-loc">${STATUS_LABEL[c.status] || esc(c.status)} · ${esc(c.location)}</span>
       ${c.quote ? `<blockquote>${esc(c.quote)}</blockquote>` : ""}
       ${c.verified ? "" : '<span class="unverified-note">Quote not matched word-for-word in the source</span>'}
+      ${c.text ? `<details class="full-passage"><summary>Show full passage</summary><pre class="chunk">${esc(c.text)}</pre></details>` : ""}
     </div>`;
 }
 

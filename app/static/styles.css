@@ -141,6 +141,8 @@ button, input, textarea { font: inherit; color: inherit; }
 .source blockquote { margin: 8px 0 0; padding-left: 10px; border-left: 2px solid var(--rule); font: italic 13.5px/1.55 var(--serif); color: var(--ink-2); }
 .source .unverified-note { display: block; color: var(--proposed); margin-top: 6px; }
 details.passages { margin-top: 14px; font-size: 13px; }
+.full-passage { margin-top: 8px; }
+.full-passage summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
 details.passages summary { cursor: pointer; color: var(--accent); }
 pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6f8fb; border: 1px solid var(--rule-soft); border-radius: 5px; padding: 10px; margin: 8px 0 0; color: var(--ink-2); }
 
