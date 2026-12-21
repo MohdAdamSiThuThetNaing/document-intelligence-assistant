@@ -335,6 +335,22 @@ change. Download the report as Word or Markdown.
 
 ### 8.1 Evaluation harness (answer quality on the assessment documents)
 
+**What it is.** An automated exam for the AI application. A script asks the application a fixed
+set of questions, compares each answer with an answer key written from the source documents, and
+produces a pass/fail scorecard.
+
+**Why it matters.**
+
+- **Evidence, not claims.** A saved result such as "7/7 cases passed" shows that the assessment
+  questions are answered correctly, instead of relying on a manual demo.
+- **AI behaviour changes easily.** A different prompt, model, chunk size or fallback model can
+  silently break answers that used to be correct. The harness re-checks everything with one command.
+- **Hallucination checks.** It confirms the application does not invent information that is not in
+  the documents (for example, a project manager's name).
+- **Standard AI engineering practice.** Reliable AI systems are measured, not just demonstrated.
+
+**How it works.**
+
 `scripts/evaluate.py` runs the assessment questions against the running application and scores
 each answer against an answer key written from the three assessment documents
 (`eval/assessment_cases.json`).
