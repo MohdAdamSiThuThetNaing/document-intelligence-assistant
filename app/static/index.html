@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Document Intelligence &amp; Research Assistant</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <meta name="theme-color" content="#142033">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Serif:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div>
+      <div class="brand-name">Document Intelligence</div>
+      <div class="brand-sub">Research assistant for project documents</div>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="register" aria-label="Document register">
+    <div class="register-head">
+      <h2>Document register</h2>
+      <p>Ranked by authority: approved documents first, then the most recent.</p>
+    </div>
+
+    <label class="dropzone" id="dropzone" for="file-input">
+      <input type="file" id="file-input" accept=".pdf,.docx" multiple>
+      <strong>Add documents</strong>
+      <span>Drop PDF or Word files here, or click to choose. Scanned PDFs are read with OCR.</span>
+    </label>
+    <div id="upload-status" class="upload-status" aria-live="polite"></div>
+
+    <ol id="documents" class="doc-list"></ol>
+  </aside>
+
+  <main class="workspace">
+    <nav class="modes" role="tablist" aria-label="Workspace">
+      <button role="tab" class="mode active" id="tab-ask" aria-selected="true" aria-controls="view-ask">Ask the documents</button>
+      <button role="tab" class="mode" id="tab-report" aria-selected="false" aria-controls="view-report">Business report</button>
+    </nav>
+
+    <section id="view-ask" role="tabpanel" aria-labelledby="tab-ask" class="view">
+      <form id="ask-form" class="ask-form">
+        <label for="question" class="sr-only">Question</label>
+        <input type="text" id="question" placeholder="Ask about budgets, schedules, changes, risks or people" autocomplete="off">
+        <button type="submit" class="primary">Ask</button>
+      </form>
+      <div class="suggestions" aria-label="Assessment questions">
+        <button class="suggestion" data-q="What is the currently approved project budget?">What is the currently approved project budget?</button>
+        <button class="suggestion" data-q="What is the revised project completion period?">What is the revised project completion period?</button>
+        <button class="suggestion" data-q="What changed between the original proposal and the approved project update?">What changed between the proposal and the approved update?</button>
+        <button class="suggestion" data-q="What are the key project risks and recommended mitigation strategies?">What are the key risks and mitigation strategies?</button>
+        <button class="suggestion" data-q="Who is the assigned project manager?">Who is the assigned project manager?</button>
+      </div>
+      <div id="answer" aria-live="polite">
+        <div class="empty">
+          <p>Answers come only from the documents in the register. Each statement is cited, conflicting versions are flagged, and questions the documents can't answer are reported as not found.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-report" role="tabpanel" aria-labelledby="tab-report" class="view" hidden>
+      <form id="report-form" class="ask-form">
+        <label for="report-request" class="sr-only">Report focus</label>
+        <input type="text" id="report-request" placeholder="Optional focus, e.g. steering committee briefing on budget and schedule">
+        <button type="submit" class="primary">Generate report</button>
+      </form>
+      <div class="suggestions" aria-label="Suggested report focus">
+        <button class="suggestion report-suggestion" data-focus="Steering committee briefing on the approved budget, schedule and project manager">Steering committee briefing</button>
+        <button class="suggestion report-suggestion" data-focus="Compare the original proposal with the approved project update and explain every change">Proposal vs approved update</button>
+        <button class="suggestion report-suggestion" data-focus="Risk assessment: key project risks, ratings, mitigation strategies and residual concerns">Risk assessment</button>
+        <button class="suggestion report-suggestion" data-focus="Budget and schedule status, including cost and timeline changes">Budget and schedule status</button>
+        <button class="suggestion report-suggestion" data-focus="Information gaps and open questions the project team should resolve">Information gaps and open questions</button>
+      </div>
+      <div id="report-status" class="status" aria-live="polite"></div>
+      <div id="report-empty" class="empty">
+        <p>The report covers an executive summary, key findings with evidence, risks and information gaps, and recommendations, all with source references. After it's generated you can ask for changes in plain language.</p>
+      </div>
+
+      <div id="report" class="report-layout" hidden>
+        <article class="paper">
+          <div class="paper-bar">
+            <span id="report-version"></span>
+            <div class="paper-actions">
+              <a id="export-docx" class="ghost">Download Word</a>
+              <a id="export-md" class="ghost">Download Markdown</a>
+            </div>
+          </div>
+          <div id="report-body" class="prose"></div>
+        </article>
+
+        <aside class="revisions" aria-label="Request changes">
+          <h3>Request changes</h3>
+          <p class="hint">Describe what to change. The report is revised using the same evidence.</p>
+          <div class="suggestions compact" aria-label="Suggested changes">
+            <button class="suggestion revise-suggestion">Shorten the executive summary to three sentences</button>
+            <button class="suggestion revise-suggestion">Add a finding comparing the original and approved budget</button>
+            <button class="suggestion revise-suggestion">Rewrite for a non-technical audience</button>
+            <button class="suggestion revise-suggestion">Add a recommendation on schedule monitoring</button>
+          </div>
+          <div id="report-chat" class="chat"></div>
+          <form id="revise-form" class="revise-form">
+            <label for="revise-input" class="sr-only">Change request</label>
+            <textarea id="revise-input" rows="3" placeholder="e.g. Shorten the executive summary and add a finding on the schedule change"></textarea>
+            <button type="submit" class="primary">Revise report</button>
+          </form>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
