@@ -7,7 +7,7 @@ a conversational interface.
 
 Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot technical assessment.
 
----
+## **Demo video:** https://youtu.be/349MQXlqb5E
 
 ## Contents
 
@@ -29,53 +29,55 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 
 ### 1.1 Document processing
 
-| Requirement | Implementation | Code |
-|---|---|---|
-| PDF and Word uploads | Upload by click or drag and drop; `.pdf` and `.docx` accepted, duplicates rejected by SHA-256 hash | `app/main.py`, `app/ingestion/pipeline.py` |
-| Native text extraction | PyMuPDF reads the PDF text layer as layout blocks and detects tables; python-docx reads Word paragraphs, heading styles and tables in order | `app/ingestion/extract.py` |
-| OCR for scanned documents | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR. Mixed PDFs are handled page by page | `extract.py` → `_ocr_page` |
-| Text normalisation | Unicode NFKC, ligatures, smart quotes, words hyphenated across lines, whitespace; numbered headings detected in OCR text | `extract.py` → `normalise_text`, `_split_paragraphs` |
-| Structured information extraction | Gemini returns a JSON profile (title, type, approval status, version, date, summary) and key facts (budget, completion period, project manager, …). **A fact is kept only if its verbatim quote is found in the document** | `pipeline.py` → `profile_document` |
-| Document metadata and source references | Stored per document; every chunk keeps its page range and section heading; every fact keeps its quote, page and section | `app/schema.sql` |
+| Requirement                             | Implementation                                                                                                                                                                                                             | Code                                                 |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| PDF and Word uploads                    | Upload by click or drag and drop; `.pdf` and `.docx` accepted, duplicates rejected by SHA-256 hash                                                                                                                         | `app/main.py`, `app/ingestion/pipeline.py`           |
+| Native text extraction                  | PyMuPDF reads the PDF text layer as layout blocks and detects tables; python-docx reads Word paragraphs, heading styles and tables in order                                                                                | `app/ingestion/extract.py`                           |
+| OCR for scanned documents               | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR. Mixed PDFs are handled page by page                                                                              | `extract.py` → `_ocr_page`                           |
+| Text normalisation                      | Unicode NFKC, ligatures, smart quotes, words hyphenated across lines, whitespace; numbered headings detected in OCR text                                                                                                   | `extract.py` → `normalise_text`, `_split_paragraphs` |
+| Structured information extraction       | Gemini returns a JSON profile (title, type, approval status, version, date, summary) and key facts (budget, completion period, project manager, …). **A fact is kept only if its verbatim quote is found in the document** | `pipeline.py` → `profile_document`                   |
+| Document metadata and source references | Stored per document; every chunk keeps its page range and section heading; every fact keeps its quote, page and section                                                                                                    | `app/schema.sql`                                     |
 
 ### 1.2 RAG and knowledge retrieval
 
-| Requirement | Implementation | Code |
-|---|---|---|
-| Chunking and vector embeddings | Structure-aware chunks (~1,200 chars, ~200 overlap, headings start chunks, tables kept whole), embedded with `gemini-embedding-001` (768-d, normalised) | `app/ingestion/chunking.py`, `app/llm.py` |
-| Vector storage and semantic search | PostgreSQL + pgvector with an HNSW cosine index | `app/schema.sql` |
-| Relevant information retrieval | Hybrid search: vector similarity + PostgreSQL full-text search, merged with Reciprocal Rank Fusion, with a relevance threshold and per-document diversity | `app/rag/retrieve.py` |
-| Answers grounded in the documents | The model answers only from numbered sources and must cite each statement | `app/rag/answer.py` |
-| Accurate source references | Every citation shows document, approval status, page/section and a verbatim quote; the quote is **verified in code** against the cited passage | `app/rag/grounding.py` |
-| Prevention of unsupported answers | (1) No relevant evidence → "not found" without calling the model. (2) The model must return `not_found` when sources are silent. (3) If no citation can be verified, the answer is replaced by "not found" | `answer.py`, `grounding.py` |
-| Conflicting information and document versions | A document register ranks documents by authority (approved > proposed/draft, then newer date). Conflicts are returned as structured data: each value, its source, and which one applies and why | `retrieve.py` → `document_register`, `answer.py` |
-| Acknowledging unavailable information | `information_gaps` list and a "Not available in the documents" panel | `answer.py`, `app/static/app.js` |
+| Requirement                                   | Implementation                                                                                                                                                                                             | Code                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Chunking and vector embeddings                | Structure-aware chunks (~1,200 chars, ~200 overlap, headings start chunks, tables kept whole), embedded with `gemini-embedding-001` (768-d, normalised)                                                    | `app/ingestion/chunking.py`, `app/llm.py`        |
+| Vector storage and semantic search            | PostgreSQL + pgvector with an HNSW cosine index                                                                                                                                                            | `app/schema.sql`                                 |
+| Relevant information retrieval                | Hybrid search: vector similarity + PostgreSQL full-text search, merged with Reciprocal Rank Fusion, with a relevance threshold and per-document diversity                                                  | `app/rag/retrieve.py`                            |
+| Answers grounded in the documents             | The model answers only from numbered sources and must cite each statement                                                                                                                                  | `app/rag/answer.py`                              |
+| Accurate source references                    | Every citation shows document, approval status, page/section and a verbatim quote; the quote is **verified in code** against the cited passage                                                             | `app/rag/grounding.py`                           |
+| Prevention of unsupported answers             | (1) No relevant evidence → "not found" without calling the model. (2) The model must return `not_found` when sources are silent. (3) If no citation can be verified, the answer is replaced by "not found" | `answer.py`, `grounding.py`                      |
+| Conflicting information and document versions | A document register ranks documents by authority (approved > proposed/draft, then newer date). Conflicts are returned as structured data: each value, its source, and which one applies and why            | `retrieve.py` → `document_register`, `answer.py` |
+| Acknowledging unavailable information         | `information_gaps` list and a "Not available in the documents" panel                                                                                                                                       | `answer.py`, `app/static/app.js`                 |
 
 ### 1.3 AI report generation
 
-| Requirement | Implementation | Code |
-|---|---|---|
-| Executive summary | Generated from evidence gathered for seven report topics plus the user's focus | `app/reports.py` |
-| Key findings and supporting evidence | Each finding has evidence text and verified citations | `reports.py` → `Finding` |
-| Risks and information gaps | Risks with rating and mitigation; separate gaps and conflicts sections | `reports.py` → `Risk` |
-| Recommendations | Each recommendation has a rationale and citations | `reports.py` → `Recommendation` |
-| Source references | A source list with document, file and page/section; unverified citations marked `?` | `reports.py` → `report_to_markdown` |
-| Changes through a conversational interface | "Request changes" chat revises the full report using the same evidence plus newly retrieved passages; each revision is versioned and the chat history is stored | `reports.py` → `revise_report` |
-| Export | Download as Word (`.docx`) or Markdown | `reports.py` → `report_to_docx` |
+| Requirement                                | Implementation                                                                                                                                                  | Code                                |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Executive summary                          | Generated from evidence gathered for seven report topics plus the user's focus                                                                                  | `app/reports.py`                    |
+| Key findings and supporting evidence       | Each finding has evidence text and verified citations                                                                                                           | `reports.py` → `Finding`            |
+| Risks and information gaps                 | Risks with rating and mitigation; separate gaps and conflicts sections                                                                                          | `reports.py` → `Risk`               |
+| Recommendations                            | Each recommendation has a rationale and citations                                                                                                               | `reports.py` → `Recommendation`     |
+| Source references                          | A source list with document, file and page/section; unverified citations marked `?`                                                                             | `reports.py` → `report_to_markdown` |
+| Changes through a conversational interface | "Request changes" chat revises the full report using the same evidence plus newly retrieved passages; each revision is versioned and the chat history is stored | `reports.py` → `revise_report`      |
+| Export                                     | Download as Word (`.docx`) or Markdown                                                                                                                          | `reports.py` → `report_to_docx`     |
 
 ### 1.4 Submission requirements
 
-| Item | Where |
-|---|---|
-| Source code | This repository |
-| Working application / run instructions | [Section 5](#5-setup-and-running-locally) |
-| README with setup and architecture | This file |
-| Processing pipeline diagram | [Section 3](#3-processing-pipeline) and `docs/pipeline.png` |
-| Screen recording | Submitted separately (demo script in [Section 6](#6-using-the-application)) |
-| Known limitations and future improvements | [Sections 9 and 10](#9-known-limitations) |
-| Evidence that the test questions pass | Evaluation harness, [Section 8.1](#81-evaluation-harness-answer-quality-on-the-assessment-documents) |
+| Item                                      | Where                                                                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Source code                               | This repository                                                                                      |
+| Working application / run instructions    | [Section 5](#5-setup-and-running-locally)                                                            |
+| README with setup and architecture        | This file                                                                                            |
+| Processing pipeline diagram               | [Section 3](#3-processing-pipeline) and `docs/pipeline.png`                                          |
+| Screen recording                          | Submitted separately (demo script in [Section 6](#6-using-the-application))                          |
+| Known limitations and future improvements | [Sections 9 and 10](#9-known-limitations)                                                            |
+| Evidence that the test questions pass     | Evaluation harness, [Section 8.1](#81-evaluation-harness-answer-quality-on-the-assessment-documents) |
 
 ---
+
+| Screen recording | [Demo video](https://youtu.be/349MQXlqb5E) (demo script in [Section 6](#6-using-the-application)) |
 
 ## 2. System architecture
 
@@ -100,26 +102,26 @@ flowchart LR
     REP --> DB
 ```
 
-| Layer | Technology | Why |
-|---|---|---|
-| Web server and API | Python, FastAPI | Typed request/response models, automatic API docs at `/docs` |
-| Database | PostgreSQL + pgvector | Documents, vectors, facts and reports in one transactional store; SQL filters and vector search together (same approach as Supabase/pgvector) |
-| PDF extraction | PyMuPDF | Text layer, layout blocks and table detection per page |
-| OCR | Tesseract | Open source, runs locally, no paid service |
-| Word extraction | python-docx | Paragraphs, heading styles and tables in document order |
-| Embeddings | `gemini-embedding-001`, 768 dimensions | Good retrieval quality, free tier |
-| Language model | Gemini Flash with fallback models | Structured JSON output validated with Pydantic |
-| UI | Plain HTML/CSS/JavaScript | No build step, easy to run and review |
+| Layer              | Technology                             | Why                                                                                                                                           |
+| ------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web server and API | Python, FastAPI                        | Typed request/response models, automatic API docs at `/docs`                                                                                  |
+| Database           | PostgreSQL + pgvector                  | Documents, vectors, facts and reports in one transactional store; SQL filters and vector search together (same approach as Supabase/pgvector) |
+| PDF extraction     | PyMuPDF                                | Text layer, layout blocks and table detection per page                                                                                        |
+| OCR                | Tesseract                              | Open source, runs locally, no paid service                                                                                                    |
+| Word extraction    | python-docx                            | Paragraphs, heading styles and tables in document order                                                                                       |
+| Embeddings         | `gemini-embedding-001`, 768 dimensions | Good retrieval quality, free tier                                                                                                             |
+| Language model     | Gemini Flash with fallback models      | Structured JSON output validated with Pydantic                                                                                                |
+| UI                 | Plain HTML/CSS/JavaScript              | No build step, easy to run and review                                                                                                         |
 
 **Database tables**
 
-| Table | Contents |
-|---|---|
-| `documents` | File name, type, title, role, approval status, version, date, summary, page count, OCR pages |
-| `chunks` | Passage text, page range, section, 768-d embedding (HNSW index), full-text vector (GIN index) |
-| `facts` | Field, value, verbatim quote, page, section |
-| `reports` | Report JSON, its sources and version |
-| `report_messages` | Conversation history for each report |
+| Table             | Contents                                                                                      |
+| ----------------- | --------------------------------------------------------------------------------------------- |
+| `documents`       | File name, type, title, role, approval status, version, date, summary, page count, OCR pages  |
+| `chunks`          | Passage text, page range, section, 768-d embedding (HNSW index), full-text vector (GIN index) |
+| `facts`           | Field, value, verbatim quote, page, section                                                   |
+| `reports`         | Report JSON, its sources and version                                                          |
+| `report_messages` | Conversation history for each report                                                          |
 
 ---
 
@@ -204,13 +206,13 @@ sequenceDiagram
 The test documents are **Document A** (original proposal, Word), **Document B** (approved project
 update, scanned PDF) and **Document C** (risk register, PDF).
 
-| Question | Expected answer (from the documents) | How the system gets there |
-|---|---|---|
-| What is the currently approved project budget? | **AUD 120,000** (Document B); the proposal's AUD 100,000 is superseded | Retrieves the budget from A and B. The register ranks B (approved, 10 Dec 2026, "formally supersedes" A) above A (draft proposal), so the answer gives AUD 120,000 and shows AUD 100,000 in a conflict panel. |
-| What is the revised project completion period? | **Eight months** (Document B); was six months | Same version logic. The cited passage comes from the scanned Document B, read by OCR. |
-| What changed between the original proposal and the approved update? | Budget AUD 100,000 → 120,000; period six → eight months; stakeholder consultation is now mandatory | Per-document diversity guarantees passages from both A and B; each change is listed with both values and sources. |
-| What are the key project risks and mitigation strategies? | R-01 delayed stakeholder responses → start consultation early and follow up; R-02 incomplete economic data → verify data and flag gaps (Document C) | Risk sections of the register are kept intact as chunks (headings such as "R-01" start a chunk), so each risk is retrieved with its impact and mitigation. |
-| Who is the assigned project manager? | **Not stated in any of the three documents** | No passage supports a name, so the answer is "not available in the documents" instead of a guess. The evaluation harness checks this. |
+| Question                                                            | Expected answer (from the documents)                                                                                                                | How the system gets there                                                                                                                                                                                     |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| What is the currently approved project budget?                      | **AUD 120,000** (Document B); the proposal's AUD 100,000 is superseded                                                                              | Retrieves the budget from A and B. The register ranks B (approved, 10 Dec 2026, "formally supersedes" A) above A (draft proposal), so the answer gives AUD 120,000 and shows AUD 100,000 in a conflict panel. |
+| What is the revised project completion period?                      | **Eight months** (Document B); was six months                                                                                                       | Same version logic. The cited passage comes from the scanned Document B, read by OCR.                                                                                                                         |
+| What changed between the original proposal and the approved update? | Budget AUD 100,000 → 120,000; period six → eight months; stakeholder consultation is now mandatory                                                  | Per-document diversity guarantees passages from both A and B; each change is listed with both values and sources.                                                                                             |
+| What are the key project risks and mitigation strategies?           | R-01 delayed stakeholder responses → start consultation early and follow up; R-02 incomplete economic data → verify data and flag gaps (Document C) | Risk sections of the register are kept intact as chunks (headings such as "R-01" start a chunk), so each risk is retrieved with its impact and mitigation.                                                    |
+| Who is the assigned project manager?                                | **Not stated in any of the three documents**                                                                                                        | No passage supports a name, so the answer is "not available in the documents" instead of a guess. The evaluation harness checks this.                                                                         |
 
 **Conflicts, versions and missing information** are handled in three ways:
 
@@ -268,15 +270,15 @@ Open http://localhost:8000. The database tables are created automatically on sta
 
 ### Configuration (`.env`)
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `GEMINI_API_KEY` | (required) | Gemini API key |
-| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash` | Model for extraction, answers and reports |
-| `GEMINI_FALLBACK_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite` | Tried in order if the main model is overloaded |
-| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model |
-| `EMBEDDING_DIM` | `768` | Vector size |
-| `DATABASE_URL` | Docker database | PostgreSQL connection string |
-| `MIN_SIMILARITY` | `0.35` | Below this a passage is not treated as evidence |
+| Variable                 | Default                                  | Purpose                                         |
+| ------------------------ | ---------------------------------------- | ----------------------------------------------- |
+| `GEMINI_API_KEY`         | (required)                               | Gemini API key                                  |
+| `GEMINI_CHAT_MODEL`      | `gemini-3.5-flash`                       | Model for extraction, answers and reports       |
+| `GEMINI_FALLBACK_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite` | Tried in order if the main model is overloaded  |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001`                   | Embedding model                                 |
+| `EMBEDDING_DIM`          | `768`                                    | Vector size                                     |
+| `DATABASE_URL`           | Docker database                          | PostgreSQL connection string                    |
+| `MIN_SIMILARITY`         | `0.35`                                   | Below this a passage is not treated as evidence |
 
 ---
 
@@ -360,15 +362,15 @@ python -m uvicorn app.main:app            # in one terminal
 python scripts/evaluate.py --upload /path/to/assessment/documents
 ```
 
-| Case | What is checked |
-|---|---|
-| Approved budget | Answer contains AUD 120,000, cites the Approved Project Update, reports the conflict with the proposal's AUD 100,000, citation verified |
-| Revised completion period | Answer contains eight months, cites the update, reports the conflict with six months |
-| What changed | Mentions both budgets, both periods and the new stakeholder consultation requirement; cites both A and B |
-| Risks and mitigation | Mentions both risks (stakeholder responses, economic data) and their mitigations; cites the Risk Register |
-| Project manager | **No document names a project manager**, so the answer must say it is not available (no invented name) |
-| Unanswerable question | Insurance policy number is not in the documents: must be "not found" |
-| Current baseline | Identifies the Approved Project Update as the current baseline |
+| Case                      | What is checked                                                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Approved budget           | Answer contains AUD 120,000, cites the Approved Project Update, reports the conflict with the proposal's AUD 100,000, citation verified |
+| Revised completion period | Answer contains eight months, cites the update, reports the conflict with six months                                                    |
+| What changed              | Mentions both budgets, both periods and the new stakeholder consultation requirement; cites both A and B                                |
+| Risks and mitigation      | Mentions both risks (stakeholder responses, economic data) and their mitigations; cites the Risk Register                               |
+| Project manager           | **No document names a project manager**, so the answer must say it is not available (no invented name)                                  |
+| Unanswerable question     | Insurance policy number is not in the documents: must be "not found"                                                                    |
+| Current baseline          | Identifies the Approved Project Update as the current baseline                                                                          |
 
 Each case checks up to six things: **status**, **content** (expected values), **sources** (expected
 documents cited), **grounding** (at least one verified quote), **conflict** (version conflict
@@ -455,16 +457,16 @@ docs/pipeline.png      Pipeline diagram (source: docs/pipeline.dot)
 
 Interactive API docs: http://localhost:8000/docs
 
-| Method | Path | Purpose |
-|---|---|---|
-| POST | `/api/documents` | Upload and process a file |
-| GET | `/api/documents` | Document register (authority order) |
-| GET | `/api/documents/{id}` | Summary, key facts and chunks of a document |
-| DELETE | `/api/documents/{id}` | Remove a document and its passages |
-| POST | `/api/ask` | `{"question": "..."}` → grounded answer |
-| POST | `/api/reports` | `{"request": "optional focus"}` → new report |
-| POST | `/api/reports/{id}/messages` | `{"instruction": "..."}` → revised report |
-| GET | `/api/reports/{id}/export?format=docx\|md` | Download the report |
+| Method | Path                                       | Purpose                                      |
+| ------ | ------------------------------------------ | -------------------------------------------- |
+| POST   | `/api/documents`                           | Upload and process a file                    |
+| GET    | `/api/documents`                           | Document register (authority order)          |
+| GET    | `/api/documents/{id}`                      | Summary, key facts and chunks of a document  |
+| DELETE | `/api/documents/{id}`                      | Remove a document and its passages           |
+| POST   | `/api/ask`                                 | `{"question": "..."}` → grounded answer      |
+| POST   | `/api/reports`                             | `{"request": "optional focus"}` → new report |
+| POST   | `/api/reports/{id}/messages`               | `{"instruction": "..."}` → revised report    |
+| GET    | `/api/reports/{id}/export?format=docx\|md` | Download the report                          |
 
 ---
 
@@ -473,14 +475,14 @@ Interactive API docs: http://localhost:8000/docs
 As permitted by the assessment, I used **Claude (Anthropic)** as an AI coding assistant to build
 this project faster and to a higher standard.
 
-| Area | My role | How Claude helped |
-|---|---|---|
-| Requirements and scope | Read the brief, defined what to build and the order of work | Mapped each requirement to a component and a checklist (Section 1) |
-| Technology choices | Chose Python/FastAPI, PostgreSQL + pgvector and Gemini, in line with the AEC stack | Explained trade-offs (pgvector vs a separate vector store, hybrid search, embedding size) |
-| Implementation | Reviewed the code, ran it locally and requested changes | Drafted the extraction, OCR, chunking, retrieval, grounding and report modules |
-| Testing and debugging | Tested with the real assessment documents; reported errors from my machine | Wrote the automated tests; diagnosed setup and runtime issues (pgvector version, Gemini 503 errors) and added retry/fallback |
-| User interface | Defined how it should look for a professional demo and asked for improvements | Designed and built the web interface |
-| Documentation | Reviewed the content against the assessment | Drafted this README and the workflow diagrams |
+| Area                   | My role                                                                            | How Claude helped                                                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Requirements and scope | Read the brief, defined what to build and the order of work                        | Mapped each requirement to a component and a checklist (Section 1)                                                           |
+| Technology choices     | Chose Python/FastAPI, PostgreSQL + pgvector and Gemini, in line with the AEC stack | Explained trade-offs (pgvector vs a separate vector store, hybrid search, embedding size)                                    |
+| Implementation         | Reviewed the code, ran it locally and requested changes                            | Drafted the extraction, OCR, chunking, retrieval, grounding and report modules                                               |
+| Testing and debugging  | Tested with the real assessment documents; reported errors from my machine         | Wrote the automated tests; diagnosed setup and runtime issues (pgvector version, Gemini 503 errors) and added retry/fallback |
+| User interface         | Defined how it should look for a professional demo and asked for improvements      | Designed and built the web interface                                                                                         |
+| Documentation          | Reviewed the content against the assessment                                        | Drafted this README and the workflow diagrams                                                                                |
 
 I am responsible for the final result: I ran and tested the application end to end, and I can
 explain the architecture, the technical decisions, the prompts and the safeguards against
