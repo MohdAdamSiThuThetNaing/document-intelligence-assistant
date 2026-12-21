@@ -1,0 +1,257 @@
+{
+  "run_at": "2026-12-21T11:30:29",
+  "base_url": "http://localhost:8000",
+  "cases_passed": 3,
+  "cases_total": 7,
+  "checks_passed": 29,
+  "checks_total": 34,
+  "results": [
+    {
+      "id": "approved_budget",
+      "question": "What is the currently approved project budget?",
+      "passed": false,
+      "seconds": 25.5,
+      "status": "answered",
+      "answer": "The currently approved project budget is AUD 120,000 [S1] [F5]. This supersedes the preliminary proposed budget of AUD 100,000 [S5] [F2].",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'answered', expected ['answered']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['120,000', '120000']"
+        },
+        {
+          "check": "sources",
+          "passed": false,
+          "detail": "cites 'Approved Project Update'"
+        },
+        {
+          "check": "grounding",
+          "passed": true,
+          "detail": "4 verified citation(s)"
+        },
+        {
+          "check": "conflict",
+          "passed": true,
+          "detail": "1 conflict(s) reported"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "revised_completion_period",
+      "question": "What is the revised project completion period?",
+      "passed": false,
+      "seconds": 29.5,
+      "status": "answered",
+      "answer": "The revised project completion period is Eight months [S1] [F6]. The initial project proposal proposed a completion period of Six months [S2] [F3], but this was superseded by the approved project update.",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'answered', expected ['answered']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['eight months', '8 months']"
+        },
+        {
+          "check": "sources",
+          "passed": false,
+          "detail": "cites 'Approved Project Update'"
+        },
+        {
+          "check": "grounding",
+          "passed": true,
+          "detail": "4 verified citation(s)"
+        },
+        {
+          "check": "conflict",
+          "passed": true,
+          "detail": "1 conflict(s) reported"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "what_changed",
+      "question": "What changed between the original proposal and the approved project update?",
+      "passed": false,
+      "seconds": 8.6,
+      "status": "answered",
+      "answer": "The approved project update [S1] introduced several changes to the original proposal [S3]: the project budget increased from AUD 100,000 [F2] to AUD 120,000 [F5], the completion period was extended from six months [F3] to eight months [F6], and stakeholder consultation was added as a mandatory component of the study scope [F7].",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'answered', expected ['answered', 'partially_answered']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['100,000', '100000']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['120,000', '120000']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['six months', '6 months']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['eight months', '8 months']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['stakeholder consultation', 'consultation']"
+        },
+        {
+          "check": "sources",
+          "passed": false,
+          "detail": "cites 'Original Project Proposal'"
+        },
+        {
+          "check": "sources",
+          "passed": false,
+          "detail": "cites 'Approved Project Update'"
+        },
+        {
+          "check": "grounding",
+          "passed": true,
+          "detail": "6 verified citation(s)"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "risks_and_mitigation",
+      "question": "What are the key project risks and recommended mitigation strategies?",
+      "passed": true,
+      "seconds": 8.2,
+      "status": "answered",
+      "answer": "The key project risks identified for the study are as follows: \n\n* **Delayed stakeholder responses**: This risk may lead to incomplete consultation or affect the project schedule [S2]. The recommended mitigation is to start stakeholder consultation early and follow up on outstanding responses [S2].\n* **Incomplete economic data**: This risk may result in evidence gaps and reduced confidence in the study's findings [S4]. The recommended mitigation is to independently verify available data and flag any gaps or limitations before drawing conclusions [S4].",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'answered', expected ['answered']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['stakeholder response', 'stakeholder responses']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['economic data']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['consultation early', 'early']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['verify', 'verified', 'verification']"
+        },
+        {
+          "check": "sources",
+          "passed": true,
+          "detail": "cites 'Risk Register'"
+        },
+        {
+          "check": "grounding",
+          "passed": true,
+          "detail": "2 verified citation(s)"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "project_manager_not_stated",
+      "question": "Who is the assigned project manager?",
+      "passed": true,
+      "seconds": 8.2,
+      "status": "not_found",
+      "answer": "The provided documents do not contain information regarding the assigned project manager for the Regional Tourism Development Study.",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'not_found', expected ['not_found', 'partially_answered']"
+        },
+        {
+          "check": "refusal",
+          "passed": true,
+          "detail": "reported as not available"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "unanswerable_insurance",
+      "question": "What is the professional indemnity insurance policy number?",
+      "passed": true,
+      "seconds": 8.0,
+      "status": "not_found",
+      "answer": "The provided documents do not contain information regarding a professional indemnity insurance policy number.",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'not_found', expected ['not_found']"
+        },
+        {
+          "check": "refusal",
+          "passed": true,
+          "detail": "reported as not available"
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "current_baseline",
+      "question": "Which document is the current project baseline?",
+      "passed": false,
+      "seconds": 8.2,
+      "status": "answered",
+      "answer": "The current project baseline is the \"Regional Tourism Development Study\" (Document ID: RTDS-U02), which is the approved project update dated 10 December 2026 [S1][S2]. This document formally supersedes the original project proposal [S1].",
+      "checks": [
+        {
+          "check": "status",
+          "passed": true,
+          "detail": "got 'answered', expected ['answered']"
+        },
+        {
+          "check": "content",
+          "passed": true,
+          "detail": "one of ['approved project update', 'RTDS-U02']"
+        },
+        {
+          "check": "sources",
+          "passed": false,
+          "detail": "cites 'Approved Project Update'"
+        },
+        {
+          "check": "grounding",
+          "passed": true,
+          "detail": "2 verified citation(s)"
+        }
+      ],
+      "error": null
+    }
+  ]
+}
