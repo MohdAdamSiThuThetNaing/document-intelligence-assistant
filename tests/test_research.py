@@ -19,6 +19,8 @@ DATAFLOWS = f"""<?xml version="1.0" encoding="utf-8"?>
 <message:Structure {NS}><message:Structures><structure:Dataflows>
 <structure:Dataflow id="ABS_ANNUAL_ERP_LGA2024" agencyID="ABS" version="1.0.0"><common:Name xml:lang="en">ERP by LGA (2024), Age and Sex, 2001 to 2024</common:Name></structure:Dataflow>
 <structure:Dataflow id="ABS_ANNUAL_ERP_LGA2025" agencyID="ABS" version="1.0.0"><common:Name xml:lang="en">ERP by LGA (2025), Age and Sex, 2001 to 2025</common:Name></structure:Dataflow>
+<structure:Dataflow id="ERP_ATSI" agencyID="ABS" version="1.0.0"><common:Name xml:lang="en">Estimated resident population, Aboriginal and Torres Strait Islander peoples, sex and age groups by states and territories</common:Name></structure:Dataflow>
+<structure:Dataflow id="C21_G35_LGA" agencyID="ABS" version="1.0.0"><common:Name xml:lang="en">Census 2021, G35 Household composition by number of persons usually resident, Local Government Area 2021</common:Name></structure:Dataflow>
 <structure:Dataflow id="CPI" agencyID="ABS" version="2.0.0"><common:Name xml:lang="en">Consumer Price Index (CPI)</common:Name></structure:Dataflow>
 </structure:Dataflows></message:Structures></message:Structure>"""
 
@@ -45,7 +47,10 @@ STRUCTURE = f"""<?xml version="1.0" encoding="utf-8"?>
 <structure:DataStructureComponents><structure:DimensionList id="DimensionDescriptor">
 {dimension("MEASURE", 1, "CL_ERP")}{dimension("SEX", 2, "CL_SEX")}{dimension("AGE", 3, "CL_AGE")}
 {dimension("ASGS_2021", 4, "CL_LGA_2025")}{dimension("FREQ", 5, "CL_FREQ")}
-<structure:TimeDimension id="TIME_PERIOD" position="6" /></structure:DimensionList></structure:DataStructureComponents>
+<structure:TimeDimension id="TIME_PERIOD" position="6" /></structure:DimensionList>
+<structure:AttributeList id="AttributeDescriptor"><structure:Attribute id="UNIT_MEASURE"><structure:AttributeRelationship>
+<structure:Dimension><Ref id="MEASURE" /></structure:Dimension></structure:AttributeRelationship></structure:Attribute></structure:AttributeList>
+</structure:DataStructureComponents>
 </structure:DataStructure></structure:DataStructures></message:Structures></message:Structure>"""
 
 DATA = {"meta": {}, "errors": [], "data": {

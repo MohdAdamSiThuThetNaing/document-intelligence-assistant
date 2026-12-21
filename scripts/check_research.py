@@ -24,7 +24,7 @@ def main() -> int:
         print(f"  {f['id']} v{f['version']}: {f['name']}")
     if not flows:
         return 1
-    for flow in flows[:3]:
+    for flow in flows[:5]:
         dims = abs_api.structure(flow)
         print(f"\n{flow['id']} dimensions: " + ", ".join(f"{d.id} ({d.codelist}, {len(d.codes)} codes)" for d in dims))
         key, chosen, problem = abs_api.choose_codes(dims, [place], [terms])

@@ -58,8 +58,26 @@ def dataflows() -> list[dict]:
     return flows
 
 
+# ABS names use both the abbreviation and the full words ("ERP by LGA" vs "Estimated resident
+# population ... Local Government Area"), so each is matched as the other too.
+ABBREVIATIONS = {
+    "erp": "estimated resident population",
+    "lga": "local government area",
+    "cpi": "consumer price index",
+    "sa2": "statistical area level 2",
+    "gccsa": "greater capital city statistical area",
+}
+
+
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+    words = {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+    for abbr, full in ABBREVIATIONS.items():
+        full_words = set(full.split()) - {"by", "of"}
+        if abbr in words:
+            words |= {w for w in full_words if len(w) > 2}
+        elif full_words <= words:
+            words.add(abbr)
+    return words
 
 
 def search_dataflows(terms: list[str], limit: int = 8) -> list[dict]:
@@ -95,10 +113,13 @@ def parse_structure(xml: str) -> list[Dimension]:
     for cl in root.iter():
         if _local(cl.tag) == "Codelist":
             codelists[cl.get("id")] = [{"id": c.get("id"), "name": _name(c)} for c in cl if _local(c.tag) == "Code"]
-    dims = []
+    dims, seen = [], set()
     for el in root.iter():
-        if _local(el.tag) != "Dimension":
+        # Only dimension definitions: elements named Dimension that carry an id. (Attribute
+        # relationships and constraints also contain <Dimension> elements, as references.)
+        if _local(el.tag) != "Dimension" or not el.get("id") or el.get("id") in seen:
             continue
+        seen.add(el.get("id"))
         ref = None
         for enum in el.iter():
             if _local(enum.tag) == "Enumeration":
