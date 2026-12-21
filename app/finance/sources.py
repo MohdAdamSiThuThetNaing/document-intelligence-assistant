@@ -65,11 +65,13 @@ def _table_text(r: dict) -> tuple[str, str]:
     return "Growth from the data table", "\n".join(lines)
 
 
-def finance_sources(workspace_id: str, question: str, retrieved: list[Source], start: int = 1) -> list[Source]:
-    """Calculation sources for the financial documents the question touches."""
+def finance_sources(workspace_id: str, question: str, retrieved: list[Source], start: int = 1,
+                    force: bool = False) -> list[Source]:
+    """Calculation sources for the financial documents the question touches (all of them when
+    the router decided the question needs calculations)."""
     retrieved_docs = {s.document_id for s in retrieved}
     results = finance_for_workspace(workspace_id)
-    wanted = [r for r in results if r["document_id"] in retrieved_docs or FINANCE_WORDS.search(question)]
+    wanted = [r for r in results if force or r["document_id"] in retrieved_docs or FINANCE_WORDS.search(question)]
     sources: list[Source] = []
     for r in wanted:
         if r.get("error"):

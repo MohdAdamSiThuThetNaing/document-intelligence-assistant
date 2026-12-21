@@ -241,3 +241,32 @@ def get_analysis(workspace_id: str) -> dict:
         "conflicts": row["conflicts"] if row else [],
         "gaps": row["gaps"] if row else [],
     }
+
+
+def analysis_sources(workspace_id: str, start: int = 1):
+    """The workspace analysis as citable sources (A1, A2 ...) for questions about versions,
+    conflicts and gaps. Every line repeats evidence already verified against the documents."""
+    from app.rag.retrieve import Source
+
+    a = get_analysis(workspace_id)
+    if not a["updated_at"]:
+        return []
+    groups = []
+    if a["relationships"]:
+        groups.append(("Versions and relationships", [
+            f"{(r['source'] or {}).get('title')} {r['relation'].replace('_', ' ')} {(r['target'] or {}).get('title')}: "
+            f"{r['explanation']} Evidence: \"{r['quote']}\"" for r in a["relationships"]]))
+    if a["conflicts"]:
+        groups.append(("Conflicts between documents", [
+            f"{c['topic']}: " + "; ".join(f"{(v['document'] or {}).get('title')} says {v['value']} (\"{v['quote']}\")" for v in c["values"])
+            + f". Applies: {(c['applies'] or {}).get('title') or 'not determined'}. {c['resolution']}" for c in a["conflicts"]]))
+    if a["gaps"]:
+        groups.append(("Missing or unconfirmed information", [
+            f"{g['item']}: {g['explanation']}" + (f" ({(g['document'] or {}).get('title')}: \"{g['quote']}\")" if g.get("quote") else
+                                                  " (not stated in any document)") for g in a["gaps"]]))
+    return [
+        Source(source_id=f"A{start + i}", kind="analysis", document_id="analysis", document_title="Document analysis",
+               filename="workspace analysis", doc_role="analysis", status="analysis", document_date=str(a["updated_at"])[:10],
+               page_start=None, page_end=None, section=f"Document analysis: {title}", text="\n".join(lines))
+        for i, (title, lines) in enumerate(groups)
+    ]

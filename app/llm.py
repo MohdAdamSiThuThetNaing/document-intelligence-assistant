@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Callable
 from functools import lru_cache
@@ -36,6 +37,8 @@ class LLMProvider(Protocol):
         self, task: str, system: str, prompt: str, schema: type[BaseModel]
     ) -> dict: ...
 
+    def search_web(self, query: str) -> list[dict]: ...
+
 
 def normalise(vector: list[float]) -> list[float]:
     norm = math.sqrt(sum(v * v for v in vector)) or 1.0
@@ -53,6 +56,34 @@ def _explain(exc: Exception, model: str) -> str:
     if "API key" in text or "401" in text or "403" in text:
         return "Gemini rejected the API key. Check GEMINI_API_KEY in .env."
     return f"Gemini request failed: {text[:300]}"
+
+
+# Model routing: which model tier each task uses. Light tasks go to the fast model (cheaper,
+# quicker); tasks that compare many documents or write long text go to the reasoning model.
+TASK_TIER = {
+    "rewrite": "fast", "rerank": "fast", "research_select": "fast",
+    "answer": "standard", "document_profile": "standard",
+    "report": "reasoning", "report_edit": "reasoning", "workspace_analysis": "reasoning",
+    "research_plan": "reasoning", "research_synthesis": "reasoning",
+}
+
+
+def model_for(task: str) -> str:
+    settings = get_settings()
+    tier = TASK_TIER.get(task, "standard")
+    if tier == "fast" and settings.gemini_fast_model:
+        return settings.gemini_fast_model
+    if tier == "reasoning" and settings.gemini_reasoning_model:
+        return settings.gemini_reasoning_model
+    return settings.gemini_chat_model
+
+
+_last_model = threading.local()
+
+
+def last_model() -> str | None:
+    """The model that produced the last generate_json result in this thread."""
+    return getattr(_last_model, "name", None)
 
 
 class GeminiProvider:
@@ -114,7 +145,7 @@ class GeminiProvider:
             response_schema=schema,
         )
         fallbacks = [m.strip() for m in self._settings.gemini_fallback_models.split(",") if m.strip()]
-        models = list(dict.fromkeys([self._settings.gemini_chat_model, *fallbacks]))
+        models = list(dict.fromkeys([model_for(task), self._settings.gemini_chat_model, *fallbacks]))
         last_error: Exception | None = None
         for model in models:
             for attempt in range(self._settings.gemini_max_retries + 1):
@@ -133,10 +164,36 @@ class GeminiProvider:
                     continue
                 text = response.text or ""
                 try:
-                    return schema.model_validate_json(text).model_dump()
+                    result = schema.model_validate_json(text).model_dump()
+                    _last_model.name = model
+                    return result
                 except Exception as exc:  # noqa: BLE001
                     raise LLMError(f"Model returned invalid JSON for {task}: {text[:300]}") from exc
         raise LLMError(_explain(last_error, ", ".join(models)) if last_error else "Gemini request failed")
+
+    def search_web(self, query: str) -> list[dict]:
+        """Google Search grounding: the web pages Gemini used to answer the query.
+
+        Only used when RESEARCH_WEB_SEARCH=gemini; grounding can be billed beyond the free
+        allowance. Returned URLs are fetched by the research agent only on allowed domains.
+        """
+        from google.genai import types
+
+        config = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
+        model = model_for("research_select")
+        try:
+            response = self._client.models.generate_content(
+                model=model, contents=f"Find official statistics or government publications: {query}", config=config)
+        except Exception as exc:  # noqa: BLE001
+            raise LLMError(_explain(exc, model)) from exc
+        hits = []
+        for candidate in response.candidates or []:
+            metadata = getattr(candidate, "grounding_metadata", None)
+            for chunk in getattr(metadata, "grounding_chunks", None) or []:
+                web = getattr(chunk, "web", None)
+                if web and web.uri:
+                    hits.append({"url": web.uri, "title": web.title or ""})
+        return hits
 
 
 def _is_temporary(exc: Exception) -> bool:
@@ -182,7 +239,14 @@ class FakeProvider:
         if self.responder is None:
             raise LLMError("FakeProvider has no responder configured")
         data = self.responder(task, prompt, schema)
+        _last_model.name = f"fake:{model_for(task)}"
         return schema.model_validate(data).model_dump()
+
+    web_results: list[dict] = []
+
+    def search_web(self, query: str) -> list[dict]:
+        self.calls.append(("search_web", query))
+        return list(self.web_results)
 
 
 _override: LLMProvider | None = None

@@ -6,10 +6,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.analysis import analysis_sources
 from app.finance.sources import finance_sources
-from app.llm import get_provider
+from app.llm import get_provider, last_model
 from app.rag.grounding import Citation, check_citations, cited_ids, clean_markers
-from app.rag import conversation
+from app.rag import conversation, router
+from app.research import agent as research
 from app.rag.retrieve import Filters, build_sources, document_register, format_register, format_sources
 
 
@@ -66,11 +68,19 @@ Calculations:
    arithmetic yourself. If a figure needs a calculation no C source contains, say it is not
    calculated rather than estimating it. State the scenario and any missing values used.
 
+Analysis and external research:
+9. Sources A1, A2 ... summarise the verified document analysis (versions, conflicts, missing
+   information); use them for such questions and cite them.
+10. Sources E1, E2 ... are EXTERNAL (official statistics, government pages), not project
+   documents. Keep them clearly separate: say "According to external data from ..." and never
+   present an external figure as a project figure or replace a project figure with it.
+
 Style: concise, factual, plain business English."""
 
 
 def answer_question(question: str, workspace_id: str, user_id: str | None = None,
-                    conversation_id: str | None = None, filters: Filters | None = None) -> dict:
+                    conversation_id: str | None = None, filters: Filters | None = None,
+                    include_external: bool | None = None) -> dict:
     """Answer a question, optionally as a follow-up in a conversation and within filters.
 
     The turn is stored, so the response always carries the conversation id to continue with.
@@ -79,19 +89,32 @@ def answer_question(question: str, workspace_id: str, user_id: str | None = None
     turns = conversation.load(conversation_id, workspace_id, user_id) if conversation_id else []
     standalone = conversation.standalone(question, turns)
     queries = list(dict.fromkeys([standalone, question]))
-    result = _answer(question, standalone, queries, workspace_id, turns, filters)
+    plan = router.route(standalone, include_external)
+    result = _answer(question, standalone, queries, workspace_id, turns, filters, plan)
     result["conversation_id"] = conversation.save_turn(workspace_id, user_id, conversation_id, question, standalone, result)
     return result
 
 
 def _answer(question: str, standalone: str, queries: list[str], workspace_id: str, turns: list[dict],
-            filters: Filters | None) -> dict:
+            filters: Filters | None, plan: router.Route) -> dict:
+    """Orchestration: the retrieval agent always runs; the calculation, analysis and research
+    agents add their sources when the route asks for them; the answer is then written and
+    every citation verified."""
     sources = build_sources(queries, workspace_id, filters=filters, focus_documents=conversation.focus_documents(turns))
     if sources:
-        sources += finance_sources(workspace_id, standalone, sources)
+        sources += finance_sources(workspace_id, standalone, sources, force=plan.calculations)
+    if plan.analysis:
+        sources += analysis_sources(workspace_id)
+    notes = []
+    if plan.external:
+        external = research.external_sources(workspace_id)
+        sources += research.as_sources(external)
+        if not external:
+            notes.append("The question asks for outside context, but no external research has been run yet "
+                         "(Research tab).")
     register = document_register(workspace_id)
     meta = {"standalone_question": standalone if standalone != question else None,
-            "filters": vars(filters) if filters else None}
+            "filters": vars(filters) if filters else None, "route": plan.to_dict()}
 
     if not sources:
         return {**meta,
@@ -115,6 +138,7 @@ def _answer(question: str, standalone: str, queries: list[str], workspace_id: st
         f"{history}QUESTION: {asked}"
     )
     result = get_provider().generate_json("answer", ANSWER_SYSTEM, prompt, AnswerModel)
+    meta["model"] = last_model()
 
     answer_text = clean_markers(result["answer"], sources)
     citations = check_citations(result["citations"], sources)
@@ -125,7 +149,7 @@ def _answer(question: str, standalone: str, queries: list[str], workspace_id: st
         if sid in by_id:
             citations.append({**by_id[sid].to_dict(), "quote": None, "verified": False})
 
-    warnings: list[str] = []
+    warnings: list[str] = list(notes)
     status = result["status"]
     verified = [c for c in citations if c["verified"]]
     if status != "not_found" and not verified:

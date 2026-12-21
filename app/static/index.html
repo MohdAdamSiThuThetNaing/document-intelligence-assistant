@@ -110,6 +110,7 @@
       <button role="tab" class="mode" id="tab-report" aria-selected="false" aria-controls="view-report">Business report</button>
       <button role="tab" class="mode" id="tab-finance" aria-selected="false" aria-controls="view-finance">Financials</button>
       <button role="tab" class="mode" id="tab-analysis" aria-selected="false" aria-controls="view-analysis">Document analysis</button>
+      <button role="tab" class="mode" id="tab-research" aria-selected="false" aria-controls="view-research">Research</button>
     </nav>
 
     <section id="view-ask" role="tabpanel" aria-labelledby="tab-ask" class="view">
@@ -125,6 +126,13 @@
             <legend>Document types</legend>
             <div id="filter-roles" class="filter-roles"></div>
             <label class="check"><input type="checkbox" id="filter-superseded" checked> Include superseded versions</label>
+            <label class="check">External research
+              <select id="filter-external">
+                <option value="auto" selected>When the question asks for it</option>
+                <option value="always">Always include</option>
+                <option value="never">Never include</option>
+              </select>
+            </label>
             <button type="button" id="filter-clear" class="textlink">Clear filters</button>
           </fieldset>
         </details>
@@ -197,6 +205,26 @@
     <section id="view-finance" role="tabpanel" aria-labelledby="tab-finance" class="view" hidden>
       <p class="hint">Calculated by the finance engine from the spreadsheets' own formulas and data, not by the AI model. Answers and reports cite these results.</p>
       <div id="finance-body"></div>
+    </section>
+
+    <section id="view-research" role="tabpanel" aria-labelledby="tab-research" class="view" hidden>
+      <div class="external-banner">
+        <strong>External sources, kept separate from the project documents.</strong>
+        Official statistics and government pages give context such as population or visitor trends. They are
+        labelled External (E1, E2 ...) wherever they appear and never replace the project's own figures.
+      </div>
+      <div class="analysis-head">
+        <p class="hint">The research agent reads the documents, plans questions official statistics can answer, finds the
+          dataset in the ABS Data API, downloads the latest figures and checks every quote in its findings.</p>
+        <button type="button" id="research-run" class="primary">Run research</button>
+      </div>
+      <div id="research-status" class="status" aria-live="polite"></div>
+      <form id="research-add" class="ask-form research-add">
+        <label for="research-url" class="sr-only">Add an official page</label>
+        <input type="url" id="research-url" placeholder="Add a page from an official site, e.g. https://www.abs.gov.au/...">
+        <button type="submit" class="ghost">Add source</button>
+      </form>
+      <div id="research-body"></div>
     </section>
 
     <section id="view-analysis" role="tabpanel" aria-labelledby="tab-analysis" class="view" hidden>

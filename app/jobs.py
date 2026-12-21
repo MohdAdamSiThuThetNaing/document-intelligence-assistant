@@ -349,8 +349,31 @@ def enqueue_analysis(workspace_id: str, user_id: str | None = None, run_last: bo
     return enqueue("analyze", workspace_id, user_id, "Compare documents: versions, conflicts, gaps")
 
 
+def _run_research(job: dict, progress: Progress) -> dict:
+    from app.research import agent
+
+    run_id = job["payload"]["run_id"]
+    try:
+        result = agent.run_research(str(job["workspace_id"]), str(job["created_by"]) if job["created_by"] else None,
+                                    run_id, progress=progress)
+    except JobCancelled:
+        agent.finish_run(run_id, "cancelled")
+        raise
+    except ValueError as exc:
+        agent.finish_run(run_id, "failed")
+        raise PermanentError(str(exc)) from None
+    except Exception:
+        agent.finish_run(run_id, "failed")
+        raise
+    agent.finish_run(run_id, "succeeded")
+    for line in result["log"]:
+        add_event(str(job["id"]), line)
+    return {"run_id": run_id, "sources": result["sources"], "findings": result["findings"]}
+
+
 HANDLERS: dict[str, Callable[[dict, Progress], dict]] = {
     "ingest": _run_ingest, "report": _run_report, "analyze": _run_analyze, "reindex": _run_reindex,
+    "research": _run_research,
 }
 
 

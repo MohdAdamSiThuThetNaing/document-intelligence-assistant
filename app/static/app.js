@@ -66,7 +66,7 @@ function inline(text) {
   return esc(text)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/^_(.+)_$/, "<em>$1</em>")
-    .replace(/\s?\[((?:S|F|C)\d+\??(?:,\s*(?:S|F|C)\d+\??)*)\]/g, (_m, ids) =>
+    .replace(/\s?\[((?:S|F|C|A|E)\d+\??(?:,\s*(?:S|F|C|A|E)\d+\??)*)\]/g, (_m, ids) =>
       ids.split(",").map((raw) => {
         const id = raw.trim().replace("?", "");
         const unverified = raw.includes("?") || (verifiedIds.size && !verifiedIds.has(id));
@@ -89,10 +89,18 @@ function renderMarkdown(md) {
         body.slice(1).map((r) => "<tr>" + cells(r).map((c) => `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</tbody></table>");
       continue;
     }
-    if (/^- /.test(line) || /^\d+\. /.test(line)) {
-      const ordered = /^\d+\. /.test(line);
+    // List items: "- ", "* " or "• " (bullets) and "1. " (numbered), with optional indent.
+    const bullet = /^\s*([-*\u2022]|\d+\.)\s+/;
+    if (bullet.test(line) && !/^\s*\*\*[^*]+\*\*\s*$/.test(line)) {
+      const ordered = /^\s*\d+\./.test(line);
+      const same = (l) => bullet.test(l) && /^\s*\d+\./.test(l) === ordered;
       const items = [];
-      while (i < lines.length && (/^- /.test(lines[i]) || /^\d+\. /.test(lines[i]))) { items.push(lines[i].replace(/^(- |\d+\. )/, "")); i++; }
+      while (i < lines.length) {
+        if (same(lines[i])) { items.push(lines[i].replace(bullet, "")); i++; continue; }
+        // Blank lines between items (as some models write them) keep the list together.
+        if (!lines[i].trim() && i + 1 < lines.length && same(lines[i + 1])) { i++; continue; }
+        break;
+      }
       const tag = ordered ? "ol" : "ul";
       out.push(`<${tag}>` + items.map((t) => `<li>${inline(t)}</li>`).join("") + `</${tag}>`);
       continue;
@@ -220,7 +228,7 @@ async function uploadFiles(files) {
 let jobTimer = null;
 let showFinished = false;
 const seenFinished = new Set();
-const KIND_DONE = { ingest: "Added to the document register.", report: "Report ready.", analyze: "Document analysis updated.", reindex: "Reindexed." };
+const KIND_DONE = { ingest: "Added to the document register.", report: "Report ready.", analyze: "Document analysis updated.", reindex: "Reindexed.", research: "Research finished." };
 const JOB_LABEL = { queued: "Waiting", running: "Running", succeeded: "Done", failed: "Failed", cancelled: "Cancelled" };
 
 function jobRow(j) {
@@ -265,6 +273,7 @@ async function refreshJobs() {
     seenFinished.add(j.id);
     if (["ingest", "analyze", "reindex"].includes(j.kind)) docsChanged = true;
     if (j.kind === "analyze" && !$("#view-analysis").hidden) loadAnalysis();
+    if (j.kind === "research" && !$("#view-research").hidden) loadResearch();
     if (j.kind === "report" && j.id === pendingReportJob) {
       pendingReportJob = null;
       renderReport(await api(`/api/reports/${j.result.report_id}`));
@@ -335,7 +344,8 @@ zone.addEventListener("drop", (e) => { const files = [...e.dataTransfer.files]; 
 function showTab(name) {
   if (name === "analysis") loadAnalysis();
   if (name === "finance") loadFinance();
-  for (const t of ["ask", "report", "finance", "analysis"]) {
+  if (name === "research") loadResearch();
+  for (const t of ["ask", "report", "finance", "analysis", "research"]) {
     const active = t === name;
     $(`#tab-${t}`).classList.toggle("active", active);
     $(`#tab-${t}`).setAttribute("aria-selected", String(active));
@@ -346,6 +356,83 @@ $("#tab-ask").addEventListener("click", () => showTab("ask"));
 $("#tab-report").addEventListener("click", () => showTab("report"));
 $("#tab-analysis").addEventListener("click", () => showTab("analysis"));
 $("#tab-finance").addEventListener("click", () => showTab("finance"));
+$("#tab-research").addEventListener("click", () => showTab("research"));
+
+// ---------------------------------------------------------------- external research
+
+function externalLink(url, label) {
+  return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label || url)}</a>`;
+}
+
+async function loadResearch() {
+  const body = $("#research-body");
+  const status = $("#research-status");
+  let r;
+  try { r = await api("/api/research"); } catch (err) { status.textContent = err.message; return; }
+  const editor = currentRole() !== "viewer";
+  $("#research-run").hidden = !editor;
+  $("#research-add").hidden = !editor;
+  status.classList.remove("error");
+  if (r.pending_job) {
+    status.innerHTML = `<span class="loading">${esc(r.pending_job.stage || "Research waiting to start")}</span> <span class="muted-inline">${r.pending_job.progress}%</span>`;
+    busy($("#research-run"), true, "Researching…");
+    setTimeout(() => { if (!$("#view-research").hidden) loadResearch(); }, 2500);
+  } else {
+    status.textContent = r.run && r.run.status === "failed" ? "The last research run failed; see Processing for its log." : "";
+    busy($("#research-run"), false);
+  }
+  const run = r.run;
+  const findings = (run && run.findings && run.findings.findings) || [];
+  const topics = (run && run.plan && run.plan.topics) || [];
+  const limitations = (run && run.findings && run.findings.limitations) || [];
+  body.innerHTML = `
+    ${topics.length ? `<section class="analysis-block"><h3>Research questions</h3><ul class="analysis-list">${topics.map((t) => `
+      <li><strong>${esc(t.question)}</strong><p>${esc(t.why)}${t.places && t.places.length ? ` · Places: ${esc(t.places.join(", "))}` : ""}</p></li>`).join("")}</ul></section>` : ""}
+    <section class="analysis-block"><h3>Findings</h3>
+      ${findings.length ? `<ul class="analysis-list">${findings.map((f) => `
+        <li><div><span class="pill external">External</span> <strong>${esc(f.topic)}</strong></div>
+          <div class="prose">${renderMarkdown(f.finding)}</div>
+          <p><em>For the project:</em> ${esc(f.relevance)}</p>
+          ${f.citations.map((c) => `<blockquote>${esc(c.quote)}</blockquote><div class="fin-cite">${esc(c.source_id)} · ${externalLink(c.url, c.title)}</div>`).join("")}
+        </li>`).join("")}</ul>` : `<p class="hint">${run ? "No verified findings yet." : "Run research to gather official context for the project."}</p>`}
+      ${limitations.length ? `<div class="notice gap"><h4>Limitations</h4><ul>${limitations.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>` : ""}
+    </section>
+    <section class="analysis-block"><h3>External sources</h3>
+      ${r.sources.length ? `<ul class="analysis-list">${r.sources.map((src) => `
+        <li><div><span class="doc-ref">${esc(src.source_id)}</span> <span class="pill external">${esc(src.provider === "ABS" ? "ABS" : "Web")}</span>
+          ${externalLink(src.url, src.title)} <span class="muted-inline">retrieved ${esc(String(src.retrieved_at).slice(0, 16).replace("T", " "))}</span>
+          ${editor ? `<button class="textlink danger" data-remove-source="${src.id}">Remove</button>` : ""}</div>
+          <details class="full-passage"><summary>Show content</summary><pre class="chunk">${esc(src.content)}</pre></details></li>`).join("")}</ul>`
+        : '<p class="hint">No external sources yet.</p>'}
+    </section>
+    ${run && run.log && run.log.length ? `<details class="passages"><summary>Research log (${run.log.length})</summary><ul>${run.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : ""}`;
+}
+
+$("#research-run").addEventListener("click", async () => {
+  try { await api("/api/research", { method: "POST" }); refreshJobs(); loadResearch(); }
+  catch (err) { $("#research-status").classList.add("error"); $("#research-status").textContent = err.message; }
+});
+
+$("#research-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const status = $("#research-status");
+  const url = $("#research-url").value.trim();
+  if (!url) return;
+  try {
+    await jsonPost("/api/research/sources", { url });
+    $("#research-url").value = "";
+    status.classList.remove("error");
+    status.textContent = "Source added. It is used in the next research run and in answers that ask for external context.";
+    loadResearch();
+  } catch (err) { status.classList.add("error"); status.textContent = err.message; }
+});
+
+$("#research-body").addEventListener("click", async (e) => {
+  const id = e.target.dataset.removeSource;
+  if (!id) return;
+  await api(`/api/research/sources/${id}`, { method: "DELETE" });
+  loadResearch();
+});
 
 // ---------------------------------------------------------------- financials
 
@@ -517,13 +604,28 @@ $("#analysis-run").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- Q&A
 
+function groupCitations(citations) {
+  // One card per source: several quotes from the same source (e.g. rows of one calculation) are listed together.
+  const groups = new Map();
+  for (const c of citations) {
+    if (!groups.has(c.source_id)) groups.set(c.source_id, { ...c, quotes: [] });
+    groups.get(c.source_id).quotes.push({ quote: c.quote, location: c.location, verified: c.verified });
+  }
+  return [...groups.values()];
+}
+
 function sourceCard(c) {
+  const quotes = c.quotes || [{ quote: c.quote, location: c.location, verified: c.verified }];
+  const several = quotes.length > 1;
+  const status = c.kind === "external" ? '<span class="pill external">External</span> '
+    : c.kind === "analysis" ? "Document analysis · " : c.status ? `${STATUS_LABEL[c.status] || esc(c.status)} · ` : "";
   return `
     <div class="source" data-src="${esc(c.source_id)}">
       <span class="source-id">${esc(c.source_id)}</span><span class="source-doc">${esc(c.document_title)}</span>
-      <span class="source-loc">${STATUS_LABEL[c.status] || esc(c.status)} · ${esc(c.location)}</span>
-      ${c.quote ? `<blockquote>${esc(c.quote)}</blockquote>` : ""}
-      ${c.verified ? "" : '<span class="unverified-note">Quote not matched word-for-word in the source</span>'}
+      <span class="source-loc">${status}${several ? `${quotes.length} quotes` : esc(quotes[0].location)}</span>
+      ${quotes.map((q) => `${several ? `<span class="quote-loc">${esc(q.location)}</span>` : ""}
+        ${q.quote ? `<blockquote>${esc(q.quote)}</blockquote>` : ""}
+        ${q.verified ? "" : '<span class="unverified-note">Quote not matched word-for-word in the source</span>'}`).join("")}
       ${c.text ? `<details class="full-passage"><summary>Show full passage</summary><pre class="chunk">${esc(c.text)}</pre></details>` : ""}
     </div>`;
 }
@@ -547,6 +649,7 @@ function renderAnswer(a) {
         <p class="memo-q">${esc(a.question)}</p>
         ${a.standalone_question ? `<p class="understood">Understood as: ${esc(a.standalone_question)}</p>` : ""}
         ${a.filters ? `<p class="understood">Filtered: ${esc(describeFilters(a.filters))}</p>` : ""}
+        ${a.route ? `<p class="understood route" title="${esc((a.route.reasons || []).join("; "))}">Answered with: ${esc(a.route.label)}${a.model ? ` · model ${esc(a.model)}` : ""}</p>` : ""}
         <div class="verdict"><span class="badge ${a.status}">${label}</span>
           ${a.applicable_document ? `<span>Applicable document: ${esc(a.applicable_document)}</span>` : ""}</div>
         <div class="prose">${renderMarkdown(a.answer)}</div>
@@ -557,15 +660,16 @@ function renderAnswer(a) {
       </div>
       <aside class="evidence">
         <h3>Evidence</h3>
-        ${a.citations.map(sourceCard).join("") || '<p class="hint">No sources cited.</p>'}
+        ${groupCitations(a.citations).map(sourceCard).join("") || '<p class="hint">No sources cited.</p>'}
       </aside>
     </div>`;
   const thread = $("#answer");
   thread.querySelector(".empty")?.remove();
   thread.querySelector(".loading")?.remove();
   thread.querySelectorAll(".turn").forEach((t) => t.classList.add("earlier"));
-  thread.appendChild(turn);
-  turn.scrollIntoView({ behavior: "smooth", block: "start" });
+  // Newest answer first, right under the question box; earlier turns follow below it.
+  thread.prepend(turn);
+  turn.scrollIntoView({ behavior: "smooth", block: "nearest" });
   setConversation(a.conversation_id);
 }
 
@@ -596,6 +700,10 @@ function currentFilters() {
   return { doc_roles: roles.length ? roles : null, include_superseded: superseded };
 }
 
+function externalChoice() {
+  return { auto: null, always: true, never: false }[$("#filter-external").value];
+}
+
 function describeFilters(f) {
   const parts = [];
   if (f.doc_roles && f.doc_roles.length) parts.push(f.doc_roles.map((r) => ROLE_LABEL[r] || r).join(", "));
@@ -603,9 +711,14 @@ function describeFilters(f) {
   return parts.join(" · ") || "all documents";
 }
 
+function updateExternalSummary() {
+  const choice = $("#filter-external").value;
+  return choice === "always" ? " · with external research" : choice === "never" ? " · no external research" : "";
+}
+
 function updateFilterSummary() {
   const f = currentFilters();
-  $("#filter-summary").textContent = f ? `Search: ${describeFilters(f)}` : "Search all documents";
+  $("#filter-summary").textContent = (f ? `Search: ${describeFilters(f)}` : "Search all documents") + updateExternalSummary();
 }
 
 function renderRoleFilters(docs) {
@@ -620,6 +733,7 @@ $("#filter-box").addEventListener("change", updateFilterSummary);
 $("#filter-clear").addEventListener("click", () => {
   document.querySelectorAll("#filter-roles input").forEach((i) => { i.checked = false; });
   $("#filter-superseded").checked = true;
+  $("#filter-external").value = "auto";
   updateFilterSummary();
 });
 
@@ -629,15 +743,15 @@ async function ask(question) {
   const thread = $("#answer");
   thread.querySelector(".empty")?.remove();
   thread.querySelectorAll(".notice.ask-error").forEach((n) => n.remove());
-  thread.insertAdjacentHTML("beforeend", '<div class="loading">Searching the documents and checking every citation</div>');
+  thread.insertAdjacentHTML("afterbegin", '<div class="loading">Searching the documents and checking every citation</div>');
   try {
-    const body = { question, conversation_id: conversationId };
+    const body = { question, conversation_id: conversationId, include_external: externalChoice() };
     const filters = currentFilters();
     if (filters) body.filters = filters;
     renderAnswer(await jsonPost("/api/ask", body));
   } catch (err) {
     thread.querySelector(".loading")?.remove();
-    thread.insertAdjacentHTML("beforeend", `<div class="notice warn ask-error">${esc(err.message)}</div>`);
+    thread.insertAdjacentHTML("afterbegin", `<div class="notice warn ask-error">${esc(err.message)}</div>`);
   }
   busy(button, false);
 }
@@ -645,7 +759,7 @@ async function ask(question) {
 $("#ask-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("#question").value.trim();
-  if (q.length < 3) { $("#answer").insertAdjacentHTML("beforeend", '<div class="notice warn ask-error">Type a question of at least a few words.</div>'); return; }
+  if (q.length < 3) { $("#answer").insertAdjacentHTML("afterbegin", '<div class="notice warn ask-error">Type a question of at least a few words.</div>'); return; }
   ask(q);
 });
 document.querySelectorAll(".suggestion[data-q]").forEach((s) => s.addEventListener("click", () => { $("#question").value = s.dataset.q; ask(s.dataset.q); }));

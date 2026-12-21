@@ -75,6 +75,24 @@ def fake_responder(task, prompt, schema):
         texts = re.split(r"^\[P\d+\].*$", prompt, flags=re.M)[1:]
         return {"grades": [{"id": i, "relevance": 3 if word in t.lower() else 0} for i, t in zip(ids, texts)]}
 
+    if task == "research_plan":
+        return {"topics": [{"question": "How fast is the local population growing?", "why": "Demand for the venue.",
+                            "search_terms": ["estimated resident population", "LGA"], "places": ["Toowoomba"]}]}
+
+    if task == "research_select":
+        ids = re.findall(r"^\d+\. (\S+):", prompt, re.M)
+        return {"dataflow_id": ids[0] if ids else None, "reason": "Most recent edition."}
+
+    if task == "research_synthesis":
+        line = next(ln for ln in prompt.splitlines() if "Toowoomba" in ln and "CAGR" in ln)
+        source = re.findall(r"^\[(E\d+)\]", prompt, re.M)[0]
+        return {"findings": [
+            {"topic": "Population", "finding": f"The population grew [{source}].", "relevance": "Supports demand.",
+             "citations": [{"source_id": source, "quote": line[:80]}]},
+            {"topic": "Invented", "finding": "Made up [E1].", "relevance": "-",
+             "citations": [{"source_id": "E1", "quote": "Visitors doubled every year since 1990"}]},
+        ], "limitations": ["Annual data only."]}
+
     if task == "workspace_analysis":
         reg = dict(re.findall(r"^(D\d+): \"[^\"]*\" \| file: (\S+)", prompt, re.M))
         by_file = {f: rid for rid, f in reg.items()}
@@ -162,7 +180,8 @@ def client():
 @pytest.fixture(autouse=True)
 def clean_db(client):
     with db.connection() as conn:
-        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs, document_relations, workspace_analysis CASCADE")
+        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs, document_relations, workspace_analysis, "
+                     "research_runs, external_sources CASCADE")
     client.provider.calls.clear()
     yield
 

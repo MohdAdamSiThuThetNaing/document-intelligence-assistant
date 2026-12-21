@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id                uuid PRIMARY KEY,
     workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
-    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex')),
+    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex', 'research')),
     label             text NOT NULL,
     status            text NOT NULL DEFAULT 'queued'
                       CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
@@ -197,8 +197,6 @@ CREATE TABLE IF NOT EXISTS document_files (
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_at timestamptz;
 -- 'analysis' links are rebuilt on every analysis run; 'user' links (a replacement upload) are kept.
 ALTER TABLE document_relations ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'analysis';
-ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
-ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex'));
 
 -- ---------------------------------------------------------------------------
 -- Conversations: follow-up questions are answered in the context of earlier turns.
@@ -221,3 +219,35 @@ CREATE TABLE IF NOT EXISTS conversation_turns (
     created_at           timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS conversation_turns_conversation ON conversation_turns (conversation_id, id);
+
+-- ---------------------------------------------------------------------------
+-- External research: kept apart from the (fictional) project documents.
+CREATE TABLE IF NOT EXISTS research_runs (
+    id            uuid PRIMARY KEY,
+    workspace_id  uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    created_by    uuid REFERENCES users(id) ON DELETE SET NULL,
+    status        text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'failed', 'cancelled')),
+    plan          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    findings      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    log           jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    finished_at   timestamptz
+);
+CREATE INDEX IF NOT EXISTS research_runs_workspace ON research_runs (workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS external_sources (
+    id            uuid PRIMARY KEY,
+    workspace_id  uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    run_id        uuid REFERENCES research_runs(id) ON DELETE CASCADE,  -- NULL: added by a user, kept across runs
+    provider      text NOT NULL,                                        -- ABS | web
+    title         text NOT NULL,
+    url           text NOT NULL,
+    content       text NOT NULL,
+    data          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    added_by      uuid REFERENCES users(id) ON DELETE SET NULL,
+    retrieved_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS external_sources_workspace ON external_sources (workspace_id, run_id);
+
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex', 'research'));

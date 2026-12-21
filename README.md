@@ -51,6 +51,17 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Conflicting information and document versions | A document register ranks documents by authority (approved > proposed/draft, then newer date). Conflicts are returned as structured data: each value, its source, and which one applies and why            | `retrieve.py` → `document_register`, `answer.py` |
 | Acknowledging unavailable information         | `information_gaps` list and a "Not available in the documents" panel                                                                                                                                       | `answer.py`, `app/static/app.js`                 |
 
+### 1.2a Agents, model routing and external research
+
+| Requirement | Implementation | Code |
+| --- | --- | --- |
+| Question routing | Each question is routed to the evidence it needs: document passages always; deterministic calculations (C sources) for scenario, surplus, growth or CAGR questions; workspace analysis (A sources) for conflicts, versions and gaps; external research (E sources) when the question asks for outside context or the user turns it on. The route is shown under each answer | `app/rag/router.py`, `app/rag/answer.py` |
+| Model routing | Every model call names its task. Short tasks (question rewriting, reranking, dataset choice) use `GEMINI_FAST_MODEL`; answers use `GEMINI_CHAT_MODEL`; reports, analysis and research planning use `GEMINI_REASONING_MODEL` (or the chat model if it is empty). The model actually used is shown with each answer | `app/llm.py` → `model_for` |
+| Research agent | A background job: (1) plans up to four questions official statistics can answer, from the documents; (2) searches the ABS Data API catalogue, lets the model pick the dataset, reads its structure and builds the query for the places named; (3) downloads the latest observations and adds calculated CAGR lines; (4) writes findings that must quote a source, and **drops any finding whose quote is not in the retrieved data** | `app/research/agent.py`, `app/research/abs.py` |
+| Credible sources only | Fetching is limited to HTTPS on an allowlist of government and tourism domains (`RESEARCH_ALLOWED_DOMAINS`); IP addresses, localhost and redirects off the list are refused; size and time are capped. Users can add a page from an allowed site | `app/research/http.py` |
+| Kept separate from the project documents | External sources are stored in their own table, numbered E1, E2 ..., labelled External in the UI, and the answer rules say they give context only and never replace a project figure. A question about the project alone does not see them | `app/schema.sql`, `answer.py` |
+| No unexpected cost | ABS is free. Gemini web search grounding can be billed, so it is off unless `RESEARCH_WEB_SEARCH=gemini` | `app/config.py` |
+
 ### 1.3 AI report generation
 
 | Requirement                                | Implementation                                                                                                                                                  | Code                                |
@@ -419,6 +430,10 @@ Open http://localhost:8000. The database tables are created automatically on sta
 | `GEMINI_CHAT_MODEL`      | `gemini-3.5-flash`                       | Model for extraction, answers and reports       |
 | `GEMINI_FALLBACK_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite` | Tried in order if the main model is overloaded  |
 | `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001`                   | Embedding model                                 |
+| `GEMINI_FAST_MODEL` | `gemini-3.1-flash-lite` | Short tasks: question rewriting, reranking, dataset choice |
+| `GEMINI_REASONING_MODEL` | (empty: chat model) | Reports, document analysis, research planning and findings |
+| `RESEARCH_ALLOWED_DOMAINS` | `abs.gov.au,data.gov.au,qld.gov.au,...` | Domains the research agent may fetch (HTTPS only) |
+| `RESEARCH_WEB_SEARCH` | `off` | `gemini` turns on Google Search grounding (may be billed) |
 | `EMBEDDING_DIM`          | `768`                                    | Vector size                                     |
 | `DATABASE_URL`           | Docker database                          | PostgreSQL connection string                    |
 | `MIN_SIMILARITY`         | `0.35`                                   | Below this a passage is not treated as evidence |
@@ -647,6 +662,12 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 - Accounts use email and password only: no single sign-on, email verification or password reset yet.
 - Extracted facts sent to the model are limited to documents found by retrieval; large collections
   would need finer filtering.
+- External research uses the ABS Data API, which covers population, prices, labour and similar
+  statistics but not, for example, visitor numbers by venue. Tourism Research Australia and
+  Queensland pages can be added by URL, but are read as page text, not as data. Dataset choice
+  and place matching are by name, so an unusual place name may find no data; the research log
+  says when this happens. The live ABS service is checked with `scripts/check_research.py`; the
+  test suite uses recorded responses.
 - The evaluation set is small (seven questions on three documents); it shows the behaviour on the
   assessment documents but is not a statistically meaningful benchmark.
 
@@ -688,6 +709,10 @@ app/
   finance/formula.py   Excel formula parser and evaluator
   finance/engine.py    Excel check, scenario detection and recalculation, growth and CAGR
   finance/sources.py   Calculation results as citable sources (C1, C2 ...)
+  rag/router.py        Routes a question to documents, calculations, analysis and external research
+  research/agent.py    Research agent: plan, find data, write verified findings (E1, E2 ...)
+  research/abs.py      ABS Data API client (dataflows, structures, SDMX-JSON data)
+  research/http.py     Safe fetching: HTTPS, domain allowlist, redirect checks, size limits
   auth.py              Accounts, password hashing, tokens, workspace roles
   jobs.py              Background job queue: progress, cancel, retry, recovery, logs
   worker.py            Run the job worker as its own process (`python -m app.worker`)
@@ -695,7 +720,8 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (106 tests)
+tests/                 pytest suite (122 tests)
+scripts/check_research.py  Live check of the ABS Data API from your machine
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -723,7 +749,7 @@ also need `X-Workspace-Id`.
 | POST   | `/api/documents/{id}/reindex`              | Reindex one document from its stored file    |
 | POST   | `/api/documents/reindex`                   | Reindex all documents                        |
 | GET    | `/api/documents/{id}/file`                 | Download the original file                   |
-| POST   | `/api/ask`                                 | `{"question", "conversation_id"?, "filters"?}` → grounded answer |
+| POST   | `/api/ask`                                 | `{"question", "conversation_id"?, "filters"?, "include_external"?}` → grounded answer with its route and model |
 | GET    | `/api/conversations`                       | The user's conversations in the workspace    |
 | GET    | `/api/conversations/{id}`                  | Turns of one conversation                    |
 | POST   | `/api/reports`                             | `{"request": "optional focus"}` → `202` report job |
@@ -736,6 +762,10 @@ also need `X-Workspace-Id`.
 | GET    | `/api/finance`                             | Excel check, scenarios, growth and CAGR      |
 | GET    | `/api/analysis`                            | Relationships, conflicts and gaps            |
 | POST   | `/api/analysis`                            | Run the workspace analysis again (`202` job) |
+| GET    | `/api/research`                            | Latest research run, findings and external sources |
+| POST   | `/api/research`                            | Run external research (`202` job)            |
+| POST   | `/api/research/sources`                    | `{"url"}` → add a page from an allowed site  |
+| DELETE | `/api/research/sources/{id}`               | Remove an external source                    |
 
 ---
 

@@ -26,6 +26,8 @@ from app.rag.answer import answer_question
 from app.analysis import get_analysis
 from app.finance.engine import finance_for_workspace
 from app.rag import conversation
+from app.research import agent as research_agent
+from app.research.http import FetchFailed, FetchRefused
 from app.rag.retrieve import Filters, document_register
 
 log = logging.getLogger("docintel")
@@ -57,6 +59,12 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
     conversation_id: uuid.UUID | None = None
     filters: AskFilters | None = None
+    # None: the question decides; True/False: always / never use external research.
+    include_external: bool | None = None
+
+
+class ResearchSourceRequest(BaseModel):
+    url: str = Field(min_length=10, max_length=2000)
 
 
 class ReportRequest(BaseModel):
@@ -329,7 +337,8 @@ def ask(body: AskRequest, ctx: Context = Viewer):
                           f.file_types or None, f.include_superseded)
     try:
         return answer_question(body.question, ctx.workspace_id, ctx.user_id,
-                               str(body.conversation_id) if body.conversation_id else None, filters)
+                               str(body.conversation_id) if body.conversation_id else None, filters,
+                               body.include_external)
     except conversation.ConversationNotFound:
         raise HTTPException(404, "Conversation not found.") from None
 
@@ -411,6 +420,51 @@ def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
 def finance(ctx: Context = Viewer):
     """Deterministic recalculation of spreadsheets (formula check, scenarios) and data-table growth."""
     return finance_for_workspace(ctx.workspace_id)
+
+
+# --------------------------------------------------------------------------- external research
+
+
+@app.get("/api/research")
+def research_status(ctx: Context = Viewer):
+    """The latest research run (plan, findings, log) and the external sources it uses."""
+    result = research_agent.latest(ctx.workspace_id)
+    pending = [j for j in jobs.list_jobs(ctx.workspace_id, limit=10)
+               if j["kind"] == "research" and j["status"] in ("queued", "running")]
+    result["pending_job"] = pending[0] if pending else None
+    return result
+
+
+@app.post("/api/research", status_code=202)
+def start_research(ctx: Context = Editor):
+    with connection() as conn:
+        if not conn.execute("SELECT 1 FROM documents WHERE workspace_id = %s LIMIT 1", (ctx.workspace_id,)).fetchone():
+            raise HTTPException(400, "Add project documents before running research.")
+    if any(j["kind"] == "research" and j["status"] in ("queued", "running") for j in jobs.list_jobs(ctx.workspace_id, 20)):
+        raise HTTPException(409, "Research is already running.")
+    run_id = research_agent.create_run(ctx.workspace_id, ctx.user_id)
+    return jobs.enqueue("research", ctx.workspace_id, ctx.user_id, "External research", {"run_id": run_id})
+
+
+@app.post("/api/research/sources", status_code=201)
+def add_research_source(body: ResearchSourceRequest, ctx: Context = Editor):
+    """Add a page from an allowed official domain as an external source."""
+    try:
+        return research_agent.add_web_source(ctx.workspace_id, body.url.strip(), ctx.user_id)
+    except FetchRefused as exc:
+        raise HTTPException(400, str(exc)) from None
+    except FetchFailed as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@app.delete("/api/research/sources/{source_id}", status_code=204)
+def remove_research_source(source_id: uuid.UUID, ctx: Context = Editor):
+    with connection() as conn:
+        result = conn.execute("DELETE FROM external_sources WHERE id = %s AND workspace_id = %s",
+                              (str(source_id), ctx.workspace_id))
+    if result.rowcount == 0:
+        raise HTTPException(404, "Source not found.")
+    return Response(status_code=204)
 
 
 # --------------------------------------------------------------------------- document analysis

@@ -67,7 +67,7 @@ def precise_ref(quote: str, text: str) -> str | None:
     return refs.pop() if len(refs) == 1 else None
 
 
-_MARKER = re.compile(r"\[((?:S|F|C)\d+(?:\s*,\s*(?:S|F|C)\d+)*)\]")
+_MARKER = re.compile(r"\[((?:S|F|C|A|E)\d+(?:\s*,\s*(?:S|F|C|A|E)\d+)*)\]")
 
 
 def clean_markers(text: str, sources: list[Source]) -> str:

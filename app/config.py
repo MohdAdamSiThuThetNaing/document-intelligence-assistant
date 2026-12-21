@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     # Tried in order when the main model is overloaded (503) or rate-limited (429).
     gemini_fallback_models: str = "gemini-2.5-flash,gemini-3.1-flash-lite"
     gemini_max_retries: int = 2
+    # Model routing: light tasks (question rewriting, reranking, dataset picking) use the fast
+    # model; analysis, reports and research use the reasoning model. Empty = GEMINI_CHAT_MODEL.
+    gemini_fast_model: str = "gemini-3.1-flash-lite"
+    gemini_reasoning_model: str = ""
     gemini_embedding_model: str = "gemini-embedding-001"
     embedding_dim: int = 768
 
@@ -48,6 +52,15 @@ class Settings(BaseSettings):
     jwt_secret: str | None = None
     jwt_expire_minutes: int = 8 * 60
     allow_registration: bool = True
+
+    # External research. Only these domains (and their subdomains) are fetched.
+    research_allowed_domains: str = (
+        "abs.gov.au,data.gov.au,qld.gov.au,tq.com.au,tra.gov.au,austrade.gov.au,infrastructure.gov.au,"
+        "rba.gov.au,tourism.australia.com"
+    )
+    # off (default): ABS Data API and pages users add. gemini: also Google Search grounding
+    # (may be billed beyond the free allowance, so only with approval).
+    research_web_search: str = "off"
 
     # Background jobs. The worker runs inside the web server unless WORKER_ENABLED=false
     # (then run `python -m app.worker` separately, or tests call jobs.run_pending()).
