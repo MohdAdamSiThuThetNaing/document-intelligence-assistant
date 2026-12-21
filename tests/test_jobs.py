@@ -34,7 +34,8 @@ def test_upload_runs_in_background_with_progress_and_log(client, auth):
     assert any("Reading the file" in m for m in messages) and any("Indexing passages" in m for m in messages)
     assert client.get(f"/api/documents/{done['result']['document_id']}", headers=auth).status_code == 200
     assert not stored_input(job["id"])  # the uploaded bytes are dropped once stored
-    assert [j["id"] for j in client.get("/api/jobs", headers=auth).json()] == [job["id"]]
+    listed = client.get("/api/jobs", headers=auth).json()
+    assert [j["kind"] for j in listed] == ["analyze", "ingest"] and listed[1]["id"] == job["id"]
 
 
 def test_duplicate_upload_is_refused_while_queued(client, auth):

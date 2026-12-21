@@ -63,6 +63,38 @@ def fake_responder(task, prompt, schema):
             "facts": facts,
         }
 
+    if task == "workspace_analysis":
+        reg = dict(re.findall(r"^(D\d+): \"[^\"]*\" \| file: (\S+)", prompt, re.M))
+        by_file = {f: rid for rid, f in reg.items()}
+        a = by_file.get("Document_A_Original_Project_Proposal.docx")
+        b = by_file.get("Document_B_Approved_Project_Update.pdf")
+        c = by_file.get("Document_C_Project_Risk_Register.pdf")
+        out = {"relationships": [], "conflicts": [], "gaps": []}
+        if a and b:
+            out["relationships"] = [
+                {"source": b, "target": a, "relation": "supersedes", "explanation": "The update changes the proposal.",
+                 "quote": "This update records changes to the project approved after the detailed design review."},
+                # Invented evidence: must be dropped by quote verification.
+                {"source": a, "target": b, "relation": "references", "explanation": "Made up.",
+                 "quote": "This proposal refers to the approved update PU-02."},
+            ]
+            out["conflicts"] = [
+                {"topic": "Total budget", "applies": b, "resolution": "The approved update applies.",
+                 "values": [{"document": a, "value": "AUD 2,450,000", "quote": "The proposed total project budget is AUD 2,450,000"},
+                            {"document": b, "value": "AUD 2,980,000", "quote": "The approved total project budget is AUD 2,980,000."}]},
+                {"topic": "Invented", "applies": b, "resolution": "-",
+                 "values": [{"document": a, "value": "1", "quote": "No such sentence exists here."},
+                            {"document": b, "value": "2", "quote": "The approved total project budget is AUD 2,980,000."}]},
+            ]
+        if c:
+            out["gaps"] = [
+                {"item": "Insurance", "explanation": "Not covered.", "basis": "stated_open", "document": c,
+                 "quote": "Insurance arrangements are not covered in this register."},
+                {"item": "Funding source", "explanation": "No document names it.", "basis": "not_stated"},
+                {"item": "Fake", "explanation": "-", "basis": "stated_open", "document": c, "quote": "Invented quote."},
+            ]
+        return out
+
     sources = dict(re.findall(r"\[((?:S|F)\d+)\] [^\n]*\n([^\n]+)", prompt))
 
     if task == "answer":
@@ -112,7 +144,7 @@ def client():
 @pytest.fixture(autouse=True)
 def clean_db(client):
     with db.connection() as conn:
-        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs CASCADE")
+        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs, document_relations, workspace_analysis CASCADE")
     client.provider.calls.clear()
     yield
 

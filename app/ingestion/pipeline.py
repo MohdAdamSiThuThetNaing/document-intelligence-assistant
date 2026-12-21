@@ -21,8 +21,22 @@ from app.text_utils import quote_in_text
 MAX_PROFILE_CHARS = 60_000
 
 DocRole = Literal[
-    "proposal", "project_update", "risk_register", "contract", "report", "financial_model", "dataset", "other"
+    "brief", "proposal", "approval", "project_update", "financial_model", "dataset", "risk_register",
+    "consultation", "requirements", "contract", "report", "other",
 ]
+
+ROLE_GUIDE = """doc_role, choose the most specific:
+  brief - project brief / terms of reference setting out objectives and scope
+  proposal - a proposal or business case submitted for approval
+  approval - a decision record that approves, rejects or sets a baseline
+  project_update - a progress or change update on an existing project
+  financial_model - a workbook of forecasts, assumptions or costings
+  dataset - a table of data such as statistics or survey results
+  risk_register - a list of risks with ratings and mitigations
+  consultation - notes or results from stakeholder or community consultation
+  requirements - technical requirements, compliance or acceptance checklists
+  contract - a contract, agreement or purchase order
+  report - any other report; other - none of these"""
 DocStatus = Literal["draft", "proposed", "approved", "superseded", "unknown"]
 
 
@@ -34,6 +48,17 @@ class ExtractedFact(BaseModel):
     section: str | None = None
 
 
+class DocumentReference(BaseModel):
+    description: str = Field(description="How the text identifies the other document, e.g. 'original proposal dated 1 December 2026'")
+    relation: Literal["supersedes", "amends", "responds_to", "references"]
+    quote: str = Field(description="Verbatim sentence that refers to the other document")
+
+
+class OpenItem(BaseModel):
+    item: str = Field(description="What is missing, unconfirmed or not yet decided, e.g. 'Project manager'")
+    quote: str = Field(description="Verbatim sentence that says it is open")
+
+
 class DocumentProfile(BaseModel):
     title: str
     doc_role: DocRole
@@ -43,6 +68,10 @@ class DocumentProfile(BaseModel):
     project_name: str | None = None
     summary: str = Field(description="2-3 sentence factual summary")
     facts: list[ExtractedFact] = Field(default_factory=list)
+    references: list[DocumentReference] = Field(
+        default_factory=list, description="Other documents this one replaces, changes, answers or mentions")
+    open_items: list[OpenItem] = Field(
+        default_factory=list, description="Items the document says are missing, not confirmed or not assigned")
 
 
 PROFILE_SYSTEM = """You extract structured information from business project documents.
@@ -58,7 +87,10 @@ Rules:
 - Use these fact field names where they apply: budget, project_manager, project_sponsor,
   client, start_date, completion_date, completion_period, scope, approval_date, approved_by,
   change_summary. Add other snake_case fields only for important project facts.
-- If a value is not in the document, leave it out. Do not guess."""
+- If a value is not in the document, leave it out. Do not guess.
+- references: other documents this one says it supersedes, amends, responds to or mentions.
+- open_items: things the document says are missing, not confirmed, not assigned or still to decide.
+""" + ROLE_GUIDE
 
 
 def _profile_input(doc: ExtractedDocument, filename: str) -> str:
@@ -106,6 +138,8 @@ def profile_document(doc: ExtractedDocument, filename: str) -> dict:
     profile["facts"] = [
         f for f in profile["facts"] if f["value"].strip() and quote_in_text(f["quote"], full_text)
     ]
+    for key in ("references", "open_items"):
+        profile[key] = [x for x in profile.get(key, []) if quote_in_text(x["quote"], full_text)]
     # Spreadsheets: attach the cell range of the line the quote came from.
     for fact in profile["facts"]:
         fact["cell_range"] = next(
@@ -158,15 +192,16 @@ def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = 
         conn.execute(
             """INSERT INTO documents (id, workspace_id, uploaded_by, filename, file_type, file_hash, title,
                    doc_role, status, version_label, document_date, project_name, summary, page_count,
-                   ocr_pages, extraction_method, structured, data_summary, quality_notes)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                   ocr_pages, extraction_method, structured, data_summary, quality_notes, doc_references,
+                   open_items)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (
                 document_id, workspace_id, user_id, filename, doc.file_type, file_hash, profile["title"],
                 profile["doc_role"], profile["status"], profile.get("version_label"),
                 _parse_date(profile.get("document_date")), profile.get("project_name"),
                 profile["summary"], doc.page_count, doc.ocr_pages, doc.method,
                 Jsonb(doc.structured) if doc.structured is not None else None, doc.data_summary,
-                Jsonb(doc.quality_notes),
+                Jsonb(doc.quality_notes), Jsonb(profile.get("references", [])), Jsonb(profile.get("open_items", [])),
             ),
         )
         with conn.cursor() as cur:

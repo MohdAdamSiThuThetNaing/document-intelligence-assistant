@@ -148,16 +148,29 @@ def search_chunks(question: str, workspace_id: str, top_k: int | None = None) ->
     return selected[:top_k]
 
 
-def document_register(workspace_id: str) -> list[dict]:
-    """All documents of the workspace, ordered by precedence: approved first, then most recent."""
+def document_register(workspace_id: str, include_relations: bool = True) -> list[dict]:
+    """All documents of the workspace in precedence order.
+
+    A document that another document supersedes ranks below everything else; then approved
+    documents come first, then the most recent. `superseded_by` names the superseding document.
+    """
     with connection() as conn:
         docs = conn.execute(
             "SELECT id, title, filename, doc_role, status, version_label, document_date, summary "
             "FROM documents WHERE workspace_id = %s",
             (workspace_id,),
         ).fetchall()
+        relations = conn.execute(
+            "SELECT r.target_id, d.title FROM document_relations r JOIN documents d ON d.id = r.source_id "
+            "WHERE r.workspace_id = %s AND r.relation = 'supersedes'",
+            (workspace_id,),
+        ).fetchall() if include_relations else []
+    superseded = {str(r["target_id"]): r["title"] for r in relations}
+    for doc in docs:
+        doc["superseded_by"] = superseded.get(str(doc["id"]))
+        doc["effective_status"] = "superseded" if doc["superseded_by"] else (doc["status"] or "unknown")
     docs.sort(
-        key=lambda d: (STATUS_RANK.get(d["status"] or "unknown", 1), d["document_date"] or date.min),
+        key=lambda d: (STATUS_RANK.get(d["effective_status"], 1), d["document_date"] or date.min),
         reverse=True,
     )
     for i, doc in enumerate(docs, start=1):
@@ -236,6 +249,7 @@ def format_register(register: list[dict]) -> str:
             f"{d['register_id']} (precedence {d['precedence']}): \"{d['title']}\" | file: {d['filename']} | "
             f"type: {d['doc_role']} | status: {d['status']} | version: {d['version_label'] or '-'} | "
             f"date: {d['document_date'] or 'not stated'}"
+            + (f" | SUPERSEDED BY \"{d['superseded_by']}\"" if d.get("superseded_by") else "")
         )
     return "\n".join(lines) or "(no documents)"
 

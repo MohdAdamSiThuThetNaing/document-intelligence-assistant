@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id                uuid PRIMARY KEY,
     workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
-    kind              text NOT NULL CHECK (kind IN ('ingest', 'report')),
+    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze')),
     label             text NOT NULL,
     status            text NOT NULL DEFAULT 'queued'
                       CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
@@ -160,3 +160,31 @@ ALTER TABLE facts ADD COLUMN IF NOT EXISTS cell_range text;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS structured jsonb;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS data_summary text;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS quality_notes jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+-- ---------------------------------------------------------------------------
+-- Document relationships and workspace analysis (conflicts, information gaps).
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS doc_references jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS open_items jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS document_relations (
+    id            uuid PRIMARY KEY,
+    workspace_id  uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    source_id     uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    target_id     uuid NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    relation      text NOT NULL CHECK (relation IN ('supersedes', 'amends', 'responds_to', 'references')),
+    quote         text NOT NULL,
+    explanation   text,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS document_relations_workspace ON document_relations (workspace_id);
+
+CREATE TABLE IF NOT EXISTS workspace_analysis (
+    workspace_id    uuid PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    conflicts       jsonb NOT NULL DEFAULT '[]'::jsonb,
+    gaps            jsonb NOT NULL DEFAULT '[]'::jsonb,
+    document_count  integer NOT NULL DEFAULT 0,
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze'));

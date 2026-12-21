@@ -243,6 +243,7 @@ def _run_ingest(job: dict, progress: Progress) -> dict:
         raise PermanentError(f"This file is already in the workspace (document {dup.document_id}).") from None
     except ExtractionError as exc:
         raise PermanentError(str(exc)) from None
+    enqueue_analysis(str(job["workspace_id"]), str(job["created_by"]) if job["created_by"] else None)
     return {"document_id": document_id}
 
 
@@ -257,7 +258,27 @@ def _run_report(job: dict, progress: Progress) -> dict:
     return {"report_id": report["id"]}
 
 
-HANDLERS: dict[str, Callable[[dict, Progress], dict]] = {"ingest": _run_ingest, "report": _run_report}
+def _run_analyze(job: dict, progress: Progress) -> dict:
+    from app.analysis import analyse_workspace
+
+    return analyse_workspace(str(job["workspace_id"]), progress=progress)
+
+
+def enqueue_analysis(workspace_id: str, user_id: str | None = None) -> dict | None:
+    """Queue a workspace analysis unless one is already waiting (a waiting one will see the latest state)."""
+    with connection() as conn:
+        waiting = conn.execute(
+            "SELECT id FROM jobs WHERE workspace_id = %s AND kind = 'analyze' AND status = 'queued' LIMIT 1",
+            (workspace_id,),
+        ).fetchone()
+    if waiting:
+        return None
+    return enqueue("analyze", workspace_id, user_id, "Compare documents: versions, conflicts, gaps")
+
+
+HANDLERS: dict[str, Callable[[dict, Progress], dict]] = {
+    "ingest": _run_ingest, "report": _run_report, "analyze": _run_analyze,
+}
 
 
 def _finish(job_id: str, status: str, **fields) -> None:

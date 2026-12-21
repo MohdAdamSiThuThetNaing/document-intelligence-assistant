@@ -23,7 +23,15 @@ function authHeaders() {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) } });
+  let res;
+  try {
+    // A request that never returns (server stopped or restarted) gives up after 3 minutes.
+    res = await fetch(path, { ...options, headers: { ...authHeaders(), ...(options.headers || {}) }, signal: AbortSignal.timeout(options.timeoutMs || 180000) });
+  } catch (err) {
+    throw new Error(err.name === "TimeoutError"
+      ? "No answer from the server after 3 minutes. Try again; if it keeps happening, check the server terminal."
+      : "Connection to the server was lost. Check that it is running, then try again.");
+  }
   if (res.status === 401 && !path.startsWith("/api/auth/")) { signOut("Your session has ended. Please sign in again."); throw new Error("Please sign in."); }
   if (!res.ok) {
     let message = await res.text();
@@ -42,7 +50,7 @@ function busy(button, on, label) {
 }
 
 const STATUS_LABEL = { approved: "Approved", proposed: "Proposed", draft: "Draft", superseded: "Superseded", unknown: "Status not stated" };
-const ROLE_LABEL = { proposal: "Proposal", project_update: "Project update", risk_register: "Risk register", contract: "Contract", report: "Report", financial_model: "Financial model", dataset: "Data table", other: "Document" };
+const ROLE_LABEL = { proposal: "Proposal", project_update: "Project update", risk_register: "Risk register", contract: "Contract", report: "Report", financial_model: "Financial model", dataset: "Data table", brief: "Project brief", approval: "Approval", consultation: "Consultation", requirements: "Requirements", other: "Document" };
 
 function formatDate(value) {
   if (!value) return "Date not stated";
@@ -126,12 +134,14 @@ async function loadDocuments() {
         <div class="doc-title">${esc(d.title || d.filename)}</div>
         <div class="doc-file">${esc(d.filename)}</div>
         <div class="doc-meta">
+          ${d.superseded_by ? `<span class="pill superseded" title="Replaced by ${esc(d.superseded_by)}">Superseded</span>` : ""}
           <span class="pill ${esc(d.status)}">${STATUS_LABEL[d.status] || esc(d.status)}</span>
           <span class="pill">${ROLE_LABEL[d.doc_role] || esc(d.doc_role)}</span>
           ${d.version_label ? `<span class="pill">v${esc(String(d.version_label).replace(/^v/i, ""))}</span>` : ""}
         </div>
         <div class="doc-facts">${formatDate(d.document_date)} · ${d.file_type.toUpperCase()}${d.page_count ? `, ${d.page_count} p.` : ""} · ${ocr}</div>
         <div class="doc-facts">${d.chunk_count} passages indexed, ${d.fact_count} key facts</div>
+        ${d.superseded_by ? `<div class="doc-facts superseded-note">Superseded by ${esc(d.superseded_by)}</div>` : ""}
         <div class="doc-actions">
           <button class="textlink" data-details="${d.id}" aria-expanded="false">Key facts</button>
           <button class="textlink danger" data-delete="${d.id}">Remove</button>
@@ -186,7 +196,9 @@ async function uploadFiles(files) {
 // ---------------------------------------------------------------- background jobs
 
 let jobTimer = null;
+let showFinished = false;
 const seenFinished = new Set();
+const KIND_DONE = { ingest: "Added to the document register.", report: "Report ready.", analyze: "Document analysis updated." };
 const JOB_LABEL = { queued: "Waiting", running: "Running", succeeded: "Done", failed: "Failed", cancelled: "Cancelled" };
 
 function jobRow(j) {
@@ -196,7 +208,7 @@ function jobRow(j) {
   if (j.status === "queued" && j.attempts > 0 && j.error) detail = `Retrying after: ${j.error}`;
   if (j.status === "failed") detail = j.error || "Failed";
   if (j.status === "cancelled") detail = "Cancelled. Nothing was saved.";
-  if (j.status === "succeeded") detail = j.kind === "ingest" ? "Added to the document register." : "Report ready.";
+  if (j.status === "succeeded") detail = KIND_DONE[j.kind] || "Done.";
   const actions = !canEdit ? "" : active
     ? `<button class="link" data-job-cancel="${j.id}">${j.cancel_requested ? "Cancelling…" : "Cancel"}</button>`
     : (j.status === "failed" || j.status === "cancelled") ? `<button class="link" data-job-retry="${j.id}">Retry</button>` : "";
@@ -218,14 +230,19 @@ async function refreshJobs() {
   const recent = list.filter((j) => ["queued", "running"].includes(j.status) || Date.now() - new Date(j.finished_at || j.created_at) < 10 * 60 * 1000);
   const open = new Set([...document.querySelectorAll(".job-log:not([hidden])")].map((el) => el.id));
   $("#activity").hidden = recent.length === 0;
-  $("#jobs").innerHTML = recent.map(jobRow).join("");
+  const busyJobs = recent.filter((j) => j.status !== "succeeded");
+  const finished = recent.filter((j) => j.status === "succeeded");
+  $("#jobs").innerHTML = busyJobs.map(jobRow).join("") + (finished.length ? `
+    <li class="job-finished"><button class="link" data-job-toggle aria-expanded="${showFinished}">${showFinished ? "Hide" : "Show"} ${finished.length} finished</button></li>
+    ${showFinished ? finished.map(jobRow).join("") : ""}` : "");
   open.forEach((id) => { const el = document.getElementById(id); if (el) showLog(id.slice(4), el); });
 
   let docsChanged = false;
   for (const j of list) {
     if (j.status !== "succeeded" || seenFinished.has(j.id)) continue;
     seenFinished.add(j.id);
-    if (j.kind === "ingest") docsChanged = true;
+    if (j.kind === "ingest" || j.kind === "analyze") docsChanged = true;
+    if (j.kind === "analyze" && !$("#view-analysis").hidden) loadAnalysis();
     if (j.kind === "report" && j.id === pendingReportJob) {
       pendingReportJob = null;
       renderReport(await api(`/api/reports/${j.result.report_id}`));
@@ -248,6 +265,7 @@ async function showLog(id, el) {
 $("#jobs").addEventListener("click", async (e) => {
   const t = e.target;
   try {
+    if ("jobToggle" in t.dataset) { showFinished = !showFinished; refreshJobs(); return; }
     if (t.dataset.jobCancel) { await api(`/api/jobs/${t.dataset.jobCancel}/cancel`, { method: "POST" }); refreshJobs(); }
     if (t.dataset.jobRetry) { await api(`/api/jobs/${t.dataset.jobRetry}/retry`, { method: "POST" }); refreshJobs(); }
     if (t.dataset.jobLog) {
@@ -266,7 +284,8 @@ zone.addEventListener("drop", (e) => { const files = [...e.dataTransfer.files]; 
 // ---------------------------------------------------------------- tabs
 
 function showTab(name) {
-  for (const t of ["ask", "report"]) {
+  if (name === "analysis") loadAnalysis();
+  for (const t of ["ask", "report", "analysis"]) {
     const active = t === name;
     $(`#tab-${t}`).classList.toggle("active", active);
     $(`#tab-${t}`).setAttribute("aria-selected", String(active));
@@ -275,6 +294,65 @@ function showTab(name) {
 }
 $("#tab-ask").addEventListener("click", () => showTab("ask"));
 $("#tab-report").addEventListener("click", () => showTab("report"));
+$("#tab-analysis").addEventListener("click", () => showTab("analysis"));
+
+// ---------------------------------------------------------------- document analysis
+
+const RELATION_LABEL = { supersedes: "supersedes", amends: "amends", responds_to: "responds to", references: "refers to" };
+
+function docRef(d) {
+  return d ? `<span class="doc-ref">${esc(d.register_id)}</span> ${esc(d.title)}` : "(removed document)";
+}
+
+async function loadAnalysis() {
+  const body = $("#analysis-body");
+  const status = $("#analysis-status");
+  let a;
+  try { a = await api("/api/analysis"); } catch (err) { status.textContent = err.message; return; }
+  status.classList.remove("error");
+  if (a.pending_job) {
+    status.innerHTML = `<span class="loading">${esc(a.pending_job.stage || "Analysis waiting to run")}</span>`;
+    setTimeout(() => { if (!$("#view-analysis").hidden) loadAnalysis(); }, 2000);
+  } else status.textContent = "";
+  $("#analysis-run").hidden = currentRole() === "viewer";
+  if (!a.updated_at) {
+    body.innerHTML = '<div class="empty"><p>Add documents to see how they relate, where they disagree and what is missing.</p></div>';
+    return;
+  }
+  const stale = a.document_count !== a.current_documents ? " The document set has changed since then." : "";
+  $("#analysis-meta").textContent = `Compared ${a.document_count} documents · updated ${new Date(a.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.${stale}`;
+  const quote = (q) => q ? `<blockquote>${esc(q)}</blockquote>` : "";
+  const applies = (c, v) => c.applies && v.document && v.document.id === c.applies.id;
+  body.innerHTML = `
+    <section class="analysis-block">
+      <h3>Versions and relationships</h3>
+      ${a.relationships.length ? `<ul class="analysis-list">${a.relationships.map((r) => `
+        <li><div>${docRef(r.source)} <strong class="rel">${RELATION_LABEL[r.relation] || esc(r.relation)}</strong> ${docRef(r.target)}</div>
+          <p>${esc(r.explanation)}</p>${quote(r.quote)}</li>`).join("")}</ul>` : '<p class="hint">No document states that it replaces, changes or answers another.</p>'}
+    </section>
+    <section class="analysis-block">
+      <h3>Conflicts between documents</h3>
+      ${a.conflicts.length ? a.conflicts.map((c) => `
+        <div class="conflict-card">
+          <h4>${esc(c.topic)}</h4>
+          <table class="conflict-table"><thead><tr><th>Document</th><th>Value</th><th>Quote</th></tr></thead><tbody>
+          ${c.values.map((v) => `<tr class="${applies(c, v) ? "applies" : ""}"><td>${docRef(v.document)}</td><td>${esc(v.value)}${applies(c, v) ? ' <span class="pill approved">Applies</span>' : ""}</td><td class="q">${esc(v.quote)}</td></tr>`).join("")}
+          </tbody></table>
+          <p>${esc(c.resolution)}</p>
+        </div>`).join("") : '<p class="hint">No conflicting values found.</p>'}
+    </section>
+    <section class="analysis-block">
+      <h3>Missing or unconfirmed information</h3>
+      ${a.gaps.length ? `<ul class="analysis-list">${a.gaps.map((g) => `
+        <li><div><strong>${esc(g.item)}</strong> <span class="pill">${g.basis === "stated_open" ? "Stated as open" : "Not in any document"}</span></div>
+          <p>${esc(g.explanation)}${g.document ? ` (${docRef(g.document)})` : ""}</p>${quote(g.quote)}</li>`).join("")}</ul>` : '<p class="hint">No gaps found.</p>'}
+    </section>`;
+}
+
+$("#analysis-run").addEventListener("click", async () => {
+  try { await api("/api/analysis", { method: "POST" }); refreshJobs(); loadAnalysis(); }
+  catch (err) { $("#analysis-status").textContent = err.message; }
+});
 
 // ---------------------------------------------------------------- Q&A
 

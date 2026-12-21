@@ -237,3 +237,24 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 
 .quality-notes { margin-top: 10px; padding: 8px 10px; border-left: 3px solid #8a6d1d; background: #fbf7ec; font-size: 13px; }
 .quality-notes ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* Document analysis */
+.analysis-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.analysis-head .hint { margin: 0; max-width: 70ch; }
+.analysis-block { margin-top: 24px; }
+.analysis-block h3 { font-size: 16px; margin: 0 0 10px; }
+.analysis-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.analysis-list li, .conflict-card { background: var(--surface); border: 1px solid var(--rule-soft); border-radius: 4px; padding: 12px 14px; }
+.analysis-list p, .conflict-card p { margin: 6px 0 0; color: var(--ink-2); }
+.analysis-block blockquote { margin: 8px 0 0; padding: 4px 10px; border-left: 3px solid var(--rule); color: var(--ink-2); font-style: italic; }
+.doc-ref { font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; }
+.rel { margin: 0 4px; }
+.conflict-card h4 { margin: 0 0 8px; font-size: 15px; }
+.conflict-card + .conflict-card { margin-top: 10px; }
+.conflict-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.conflict-table th, .conflict-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); vertical-align: top; }
+.conflict-table th { font-weight: 600; color: var(--muted); font-size: 13px; }
+.conflict-table td.q { color: var(--ink-2); font-style: italic; }
+.conflict-table tr.applies td { background: var(--approved-bg); }
+.superseded-note { color: var(--superseded); }
+.job-finished { list-style: none; padding: 2px 0; }

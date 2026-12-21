@@ -104,6 +104,7 @@
     <nav class="modes" role="tablist" aria-label="Workspace">
       <button role="tab" class="mode active" id="tab-ask" aria-selected="true" aria-controls="view-ask">Ask the documents</button>
       <button role="tab" class="mode" id="tab-report" aria-selected="false" aria-controls="view-report">Business report</button>
+      <button role="tab" class="mode" id="tab-analysis" aria-selected="false" aria-controls="view-analysis">Document analysis</button>
     </nav>
 
     <section id="view-ask" role="tabpanel" aria-labelledby="tab-ask" class="view">
@@ -173,6 +174,15 @@
           </form>
         </aside>
       </div>
+    </section>
+
+    <section id="view-analysis" role="tabpanel" aria-labelledby="tab-analysis" class="view" hidden>
+      <div class="analysis-head">
+        <p id="analysis-meta" class="hint">How the documents relate, where they disagree and what is still missing. Every point is checked against a quote from the document.</p>
+        <button type="button" id="analysis-run" class="ghost">Run analysis again</button>
+      </div>
+      <div id="analysis-status" class="status" aria-live="polite"></div>
+      <div id="analysis-body"></div>
     </section>
   </main>
 </div>

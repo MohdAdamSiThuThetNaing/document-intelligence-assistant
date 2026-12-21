@@ -190,6 +190,38 @@ Excel and CSV files are read from their layout, with no rules for a particular f
   row is stated once; workbooks with macros are rejected; the parsed cells are stored in
   `documents.structured` for the deterministic calculations.
 
+### 3.1b Document relationships, conflicts and gaps
+
+When a document is processed, its profile also records:
+
+- a **document type** from a fixed list (brief, proposal, approval, project update, financial model,
+  dataset, risk register, consultation, requirements, contract, report), chosen at temperature 0 so the
+  same file gets the same type;
+- the **documents it refers to** and how ("supersedes the original proposal dated 1 December 2026");
+- the **items it says are open** ("not yet assigned", "to be confirmed").
+
+Each of these keeps a verbatim quote, checked against the document text. After every upload or
+removal, a background **workspace analysis** compares all documents together:
+
+```mermaid
+flowchart LR
+    A["Upload or remove a document"] --> B["Analysis job queued<br/>(one waiting job per workspace)"]
+    B --> C["Gemini compares register,<br/>key facts, references, open items"]
+    C --> D{"Each quote found in<br/>the named document?"}
+    D -->|Yes| E["Keep: relationship,<br/>conflict value or gap"]
+    D -->|No| F["Drop"]
+    E --> G[("document_relations<br/>workspace_analysis")]
+    G --> H["Register: superseded documents<br/>rank last and are marked"]
+    G --> I["Document analysis tab"]
+```
+
+- **Versions:** a document that another one supersedes is ranked below all others and marked
+  "Superseded by …" in the register and in the register given to the model for answers.
+- **Conflicts:** the same topic with different values (budget, duration, dates …), each value with
+  its quote, and which one applies under the precedence rules.
+- **Information gaps:** items a document says are open (with the quote) and important items no
+  document states.
+
 ### 3.2 Question answering
 
 ```mermaid
@@ -485,7 +517,7 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-62 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+67 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
@@ -496,7 +528,9 @@ workbooks generated in the test, not the assessment files) cover header and grou
 cell ranges, formulas with and without calculated values, percentages, CSV delimiters and
 encodings, missing values, and citations by cell range. OCR layout tests cover table cells,
 headings and paragraphs from word boxes and a generated scanned table. A dependency test checks
-that every package the app imports is listed in `requirements.txt`.
+that every package the app imports is listed in `requirements.txt`. Analysis tests check that
+supersession changes the ranking, that relationships, conflict values and gaps with invented quotes
+are dropped, that removing a document re-runs the analysis, and that analyses are workspace-isolated.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -541,7 +575,7 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 3. **Cloud layout OCR** (e.g. Azure Document Intelligence) as an option for complex scanned tables and per-value confidence.
 4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
 5. **Single sign-on and row-level security** (Entra ID + PostgreSQL RLS as a second layer behind the workspace checks).
-6. **Explicit version links** set by users (document X supersedes Y), not only inferred.
+6. **Manual version links**: let users confirm or correct the relationships the analysis finds.
 7. **Original page viewer**: show the rendered PDF page next to each citation; stream answers as they are generated.
 8. **Local model option** (Ollama) for fully offline or sensitive deployments.
 
@@ -565,6 +599,7 @@ app/
     answer.py          Grounded answers, conflicts, gaps
     grounding.py       Citation verification
   reports.py           Report generation, revision, export
+  analysis.py          Workspace analysis: relationships, conflicts, information gaps
   auth.py              Accounts, password hashing, tokens, workspace roles
   jobs.py              Background job queue: progress, cancel, retry, recovery, logs
   worker.py            Run the job worker as its own process (`python -m app.worker`)
@@ -572,7 +607,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (62 tests)
+tests/                 pytest suite (67 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -604,6 +639,8 @@ also need `X-Workspace-Id`.
 | GET    | `/api/jobs/{id}`                           | Job status, progress, result and log         |
 | POST   | `/api/jobs/{id}/cancel`                    | Cancel a waiting or running job              |
 | POST   | `/api/jobs/{id}/retry`                     | Retry a failed or cancelled job              |
+| GET    | `/api/analysis`                            | Relationships, conflicts and gaps            |
+| POST   | `/api/analysis`                            | Run the workspace analysis again (`202` job) |
 
 ---
 

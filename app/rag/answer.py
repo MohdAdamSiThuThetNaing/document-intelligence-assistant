@@ -49,8 +49,9 @@ Grounding rules:
 
 Versions and conflicts:
 5. Documents can disagree (e.g. a proposal vs a later approved update). Use the DOCUMENT
-   REGISTER: an approved document outranks a proposal/draft, and a later date outranks an
-   earlier one. Lower precedence number = higher authority.
+   REGISTER: a document marked SUPERSEDED BY has been replaced by that document; an approved
+   document outranks a proposal/draft; a later date outranks an earlier one. Lower precedence
+   number = higher authority.
 6. When sources give different values for the same item, record a `conflicts` entry with
    every value and its source, say which value currently applies and why, and answer with
    the applicable value while mentioning the superseded one.

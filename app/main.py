@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import logging
 from contextlib import asynccontextmanager
-from datetime import date
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
@@ -22,7 +21,8 @@ from app.db import close_pool, connection, init_schema
 from app.ingestion.validation import UploadRejected, validate_upload
 from app.llm import LLMError
 from app.rag.answer import answer_question
-from app.rag.retrieve import STATUS_RANK
+from app.analysis import get_analysis
+from app.rag.retrieve import document_register
 
 log = logging.getLogger("docintel")
 STATIC = Path(__file__).parent / "static"
@@ -193,7 +193,7 @@ async def upload_document(file: UploadFile = File(...), ctx: Context = Editor):
 @app.get("/api/documents")
 def list_documents(ctx: Context = Viewer):
     with connection() as conn:
-        docs = conn.execute(
+        rows = conn.execute(
             """SELECT d.id, d.filename, d.file_type, d.title, d.doc_role, d.status, d.version_label,
                       d.document_date, d.page_count, d.ocr_pages, d.extraction_method, d.created_at,
                       d.data_summary, d.quality_notes,
@@ -202,10 +202,13 @@ def list_documents(ctx: Context = Viewer):
                FROM documents d WHERE d.workspace_id = %s""",
             (ctx.workspace_id,),
         ).fetchall()
-    # Same authority order the answers use: approved first, then most recent.
-    docs.sort(key=lambda d: (STATUS_RANK.get(d["status"] or "unknown", 1), d["document_date"] or date.min), reverse=True)
-    for rank, doc in enumerate(docs, start=1):
-        doc["rank"] = rank
+    # Same authority order the answers use: superseded last, approved first, then most recent.
+    by_id = {str(r["id"]): r for r in rows}
+    docs = []
+    for entry in document_register(ctx.workspace_id):
+        doc = by_id[str(entry["id"])]
+        doc.update(rank=entry["precedence"], superseded_by=entry["superseded_by"])
+        docs.append(doc)
     return docs
 
 
@@ -239,6 +242,7 @@ def delete_document(document_id: str, ctx: Context = Editor):
         )
     if result.rowcount == 0:
         raise HTTPException(404, "Document not found.")
+    jobs.enqueue_analysis(ctx.workspace_id, ctx.user_id)
     return Response(status_code=204)
 
 
@@ -304,6 +308,27 @@ def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
         media_type="text/markdown",
         headers={"Content-Disposition": 'attachment; filename="report.md"'},
     )
+
+
+# --------------------------------------------------------------------------- document analysis
+
+
+@app.get("/api/analysis")
+def analysis(ctx: Context = Viewer):
+    """Relationships between documents, conflicts between them, and information gaps."""
+    result = get_analysis(ctx.workspace_id)
+    pending = [j for j in jobs.list_jobs(ctx.workspace_id, limit=10)
+               if j["kind"] == "analyze" and j["status"] in ("queued", "running")]
+    result["pending_job"] = pending[0] if pending else None
+    return result
+
+
+@app.post("/api/analysis", status_code=202)
+def rerun_analysis(ctx: Context = Editor):
+    job = jobs.enqueue_analysis(ctx.workspace_id, ctx.user_id)
+    if job is None:
+        raise HTTPException(409, "An analysis is already waiting to run.")
+    return job
 
 
 # --------------------------------------------------------------------------- background jobs

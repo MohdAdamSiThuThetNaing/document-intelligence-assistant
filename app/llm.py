@@ -109,7 +109,7 @@ class GeminiProvider:
 
         config = types.GenerateContentConfig(
             system_instruction=system,
-            temperature=0.1,
+            temperature=0.0,  # same input, same classification and answer
             response_mime_type="application/json",
             response_schema=schema,
         )
