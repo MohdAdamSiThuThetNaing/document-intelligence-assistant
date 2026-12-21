@@ -282,7 +282,7 @@ def run_job(job: dict) -> str:
         _finish(job_id, "cancelled", stage="Cancelled")
         add_event(job_id, "Cancelled. Nothing was saved.", "warning")
         return "cancelled"
-    except PermanentError as exc:
+    except (PermanentError, ImportError) as exc:  # a missing package will not fix itself
         _finish(job_id, "failed", error=str(exc))
         add_event(job_id, f"Failed: {exc}", "error")
         return "failed"

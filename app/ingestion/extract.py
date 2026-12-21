@@ -130,14 +130,18 @@ def _looks_like_heading(paragraph: str, numbered_only: bool = False) -> bool:
 # --------------------------------------------------------------------------- PDF
 
 
-def _ocr_page(page) -> str:  # page: pymupdf.Page
+def _ocr_page(page):  # page: pymupdf.Page -> OcrPage
+    """OCR a scanned page and rebuild its layout (rows, table cells, headings) from word boxes."""
     import pytesseract
     from PIL import Image
+
+    from app.ingestion.ocr_layout import layout, words_from_data
 
     settings = get_settings()
     pix = page.get_pixmap(dpi=settings.ocr_dpi)
     image = Image.open(io.BytesIO(pix.tobytes("png")))
-    return pytesseract.image_to_string(image, config="--psm 3")
+    data = pytesseract.image_to_data(image, config="--psm 3", output_type=pytesseract.Output.DICT)
+    return layout(words_from_data(data))
 
 
 def _native_page_items(page) -> list[tuple[float, str, str]]:
@@ -186,12 +190,18 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
 
     blocks: list[Block] = []
     ocr_pages: list[int] = []
+    notes: list[str] = []
     section: str | None = None
     for index, page in enumerate(pdf, start=1):
         if len(page.get_text("text").strip()) < settings.ocr_min_chars:
             # Scanned page: no usable text layer, so read the rendered image with OCR.
-            items = [(0.0, "text", _ocr_page(page))]
+            ocr = _ocr_page(page)
+            items = ocr.items
             ocr_pages.append(index)
+            if ocr.confidence is not None:
+                quality = "" if ocr.confidence >= settings.ocr_low_confidence else (
+                    " This is low: check figures from this page against the original.")
+                notes.append(f"Page {index} was read with OCR (average word confidence {ocr.confidence:.0f}%).{quality}")
         else:
             items = _native_page_items(page)
         for _y, kind, raw in items:
@@ -200,6 +210,10 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
                 continue
             if kind == "table":
                 blocks.append(Block(text, page=index, section=section, kind="table"))
+                continue
+            if kind == "heading":  # OCR layout found it by text height
+                section = " ".join(text.split())
+                blocks.append(Block(section, page=index, section=section, kind="heading"))
                 continue
             for paragraph in _split_paragraphs(text):
                 if _looks_like_heading(paragraph, numbered_only=index in ocr_pages):
@@ -211,7 +225,7 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
     pdf.close()
     if not blocks:
         raise ExtractionError("No text could be extracted from this PDF (even with OCR).")
-    return ExtractedDocument("pdf", blocks, page_count=page_count, ocr_pages=ocr_pages)
+    return ExtractedDocument("pdf", blocks, page_count=page_count, ocr_pages=ocr_pages, quality_notes=notes)
 
 
 # --------------------------------------------------------------------------- DOCX

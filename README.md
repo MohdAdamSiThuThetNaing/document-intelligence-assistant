@@ -33,7 +33,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | PDF, Word, Excel and CSV uploads        | Upload by click or drag and drop; `.pdf`, `.docx`, `.xlsx` and `.csv` accepted, duplicates rejected by SHA-256 hash                                                                                                                         | `app/main.py`, `app/ingestion/pipeline.py`           |
 | Native text extraction                  | PyMuPDF reads the PDF text layer as layout blocks and detects tables; python-docx reads Word paragraphs, heading styles and tables in order                                                                                | `app/ingestion/extract.py`                           |
-| OCR for scanned documents               | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR. Mixed PDFs are handled page by page                                                                              | `extract.py` → `_ocr_page`                           |
+| OCR for scanned documents               | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR; table columns and headings are rebuilt from the word positions, and each page's OCR confidence is recorded. Mixed PDFs are handled page by page                                                                              | `extract.py` → `_ocr_page`, `ocr_layout.py`         |
 | Text normalisation                      | Unicode NFKC, ligatures, smart quotes, words hyphenated across lines, whitespace; numbered headings detected in OCR text                                                                                                   | `extract.py` → `normalise_text`, `_split_paragraphs` |
 | Structured information extraction       | Gemini returns a JSON profile (title, type, approval status, version, date, summary) and key facts (budget, completion period, project manager, …). **A fact is kept only if its verbatim quote is found in the document** | `pipeline.py` → `profile_document`                   |
 | Document metadata and source references | Stored per document; every chunk keeps its page range and section heading; every fact keeps its quote, page and section                                                                                                    | `app/schema.sql`                                     |
@@ -139,7 +139,7 @@ flowchart TD
     X --> G
     B -->|PDF| D{"Text layer on page?"}
     D -->|Yes| E["PyMuPDF<br/>layout blocks + table rows"]
-    D -->|"No (scanned)"| F["Render 300 dpi<br/>Tesseract OCR"]
+    D -->|"No (scanned)"| F["Render 300 dpi, Tesseract OCR<br/>rebuild rows, table cells, headings<br/>from word boxes"]
     C --> G["Normalise text<br/>keep page + section"]
     E --> G
     F --> G
@@ -152,6 +152,24 @@ flowchart TD
     J --> N[("PostgreSQL + pgvector")]
     M --> N
 ```
+
+#### Scanned pages
+
+Plain OCR text loses table columns (one row's cells run into the next row) and headings (font
+size is lost). The OCR step therefore uses Tesseract's word boxes and rebuilds the page from
+geometry (`ocr_layout.py`):
+
+- words whose vertical centres line up form one row, even when Tesseract reads the table's
+  columns as separate blocks;
+- a horizontal gap much wider than a word space starts a new cell;
+- two or more consecutive multi-cell rows whose cells start at the same x positions become a
+  table, written as `Stadium | 24` rows (the same format as native PDF tables);
+- a short row whose text is clearly taller than the body text becomes a heading, so OCR'd
+  passages get section names for citations;
+- the page's average word confidence is stored as a data note, and a low score is flagged.
+
+All thresholds are relative to the body text height, so they do not depend on the scan
+resolution or a particular document.
 
 #### Spreadsheets and CSV
 
@@ -467,7 +485,7 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-57 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+62 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
@@ -476,7 +494,9 @@ progress and logs, cancelling waiting and running jobs, automatic retry, giving 
 attempt, manual retry, and recovery of a job interrupted by a crash. Spreadsheet tests (on
 workbooks generated in the test, not the assessment files) cover header and group detection,
 cell ranges, formulas with and without calculated values, percentages, CSV delimiters and
-encodings, missing values, and citations by cell range.
+encodings, missing values, and citations by cell range. OCR layout tests cover table cells,
+headings and paragraphs from word boxes and a generated scanned table. A dependency test checks
+that every package the app imports is listed in `requirements.txt`.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -499,8 +519,9 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 - Spreadsheet layout is detected by simple rules (header rows, label rows, blank rows end a table).
   Unusual layouts (several tables side by side, pivot tables, charts) are read row by row and may
   lose some column context. Old `.xls` and macro workbooks are not accepted.
-- OCR uses Tesseract with English and default settings; handwriting and complex scanned tables are
-  not reliably extracted, and there is no per-page OCR confidence score.
+- OCR uses Tesseract with English. Simple scanned tables are rebuilt from word positions, but
+  tables with merged cells, multi-line cells or no clear column gaps, and handwriting, are not
+  reliably extracted. The OCR confidence is per page, not per value.
 - The quote check tolerates OCR noise (≥85% word match); it can occasionally accept a near-quote or
   reject a correct but paraphrased quote. Both cases are flagged in the UI.
 - By default the job worker runs inside the web server and handles one job at a time. For more
@@ -517,7 +538,7 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 1. **Larger evaluation set**: more questions and documents, retrieval recall@k and an LLM-judged
    faithfulness score, run automatically in CI.
 2. **Live progress stream** (Server-Sent Events) instead of polling, and job priorities.
-3. **Layout-aware OCR** (e.g. Azure Document Intelligence) for scanned tables, with confidence scores.
+3. **Cloud layout OCR** (e.g. Azure Document Intelligence) as an option for complex scanned tables and per-value confidence.
 4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
 5. **Single sign-on and row-level security** (Entra ID + PostgreSQL RLS as a second layer behind the workspace checks).
 6. **Explicit version links** set by users (document X supersedes Y), not only inferred.
@@ -547,10 +568,11 @@ app/
   auth.py              Accounts, password hashing, tokens, workspace roles
   jobs.py              Background job queue: progress, cancel, retry, recovery, logs
   worker.py            Run the job worker as its own process (`python -m app.worker`)
+  ingestion/ocr_layout.py  Scanned pages: rows, table cells and headings from OCR word boxes
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (57 tests)
+tests/                 pytest suite (62 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
