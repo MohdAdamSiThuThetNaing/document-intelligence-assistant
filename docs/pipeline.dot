@@ -1,0 +1,39 @@
+digraph pipeline {
+  rankdir=TB;
+  graph [fontname="Helvetica", fontsize=12, nodesep=0.35, ranksep=0.45, pad=0.3];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, color="#8a94a6", fillcolor="#f4f6fa", margin="0.18,0.08"];
+  edge  [color="#6b7280", arrowsize=0.7, fontname="Helvetica", fontsize=10];
+
+  subgraph cluster_ingest {
+    label="1. Ingestion (on upload)"; color="#c7d2fe"; style="rounded"; fontname="Helvetica-Bold";
+    upload  [label="Upload\nPDF / DOCX"];
+    detect  [label="Detect text layer\nper page"];
+    native  [label="Native extraction\nPyMuPDF blocks + tables\npython-docx"];
+    ocr     [label="OCR\nTesseract (scanned pages)"];
+    norm    [label="Normalise text\nkeep page + section"];
+    profile [label="Profile + key facts\nGemini JSON schema\nquotes verified"];
+    chunk   [label="Structure-aware\nchunking + overlap"];
+    embed   [label="Embeddings\ngemini-embedding-001\n768-d, normalised"];
+    upload -> detect;
+    detect -> native [label=" text"];
+    detect -> ocr [label=" scan"];
+    native -> norm; ocr -> norm;
+    norm -> profile; norm -> chunk; chunk -> embed;
+  }
+
+  db [label="PostgreSQL + pgvector\ndocuments, chunks (HNSW + GIN),\nfacts, reports", shape=cylinder, fillcolor="#e7f6ee", color="#157347"];
+  profile -> db; embed -> db;
+
+  subgraph cluster_query {
+    label="2. Question answering / 3. Reports"; color="#fde68a"; style="rounded"; fontname="Helvetica-Bold";
+    q        [label="Question or\nreport request"];
+    retrieve [label="Hybrid retrieval\nvector + keyword, RRF\nthreshold + per-doc diversity"];
+    register [label="Document register\napproved > proposal,\nnewest first"];
+    llm      [label="Gemini grounded answer\nJSON: answer, citations,\nconflicts, gaps"];
+    verify   [label="Citation check\nquote must exist in source\nelse 'not found'"];
+    out      [label="Answer with sources\nor structured report\n+ chat revisions, .md/.docx"];
+    q -> retrieve -> llm -> verify -> out;
+    register -> llm;
+  }
+  db -> retrieve; db -> register;
+}

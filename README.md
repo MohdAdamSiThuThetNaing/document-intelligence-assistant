@@ -1,1 +1,439 @@
-# document-intelligence-assistant
+# AI Document Intelligence & Research Assistant
+
+A web application that lets users **upload project documents**, **extract their information**
+(including OCR for scanned pages), **ask questions answered only from those documents** with
+source references, and **generate evidence-based business reports** that can be revised through
+a conversational interface.
+
+Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot technical assessment.
+
+---
+
+## Contents
+
+1. [Assessment requirements and where they are met](#1-assessment-requirements-and-where-they-are-met)
+2. [System architecture](#2-system-architecture)
+3. [Processing pipeline](#3-processing-pipeline)
+4. [How the five test questions are answered](#4-how-the-five-test-questions-are-answered)
+5. [Setup and running locally](#5-setup-and-running-locally)
+6. [Using the application](#6-using-the-application)
+7. [Technical decisions](#7-technical-decisions)
+8. [Testing](#8-testing)
+9. [Known limitations](#9-known-limitations)
+10. [Proposed future improvements](#10-proposed-future-improvements)
+11. [Project structure and API](#11-project-structure-and-api)
+
+---
+
+## 1. Assessment requirements and where they are met
+
+### 1.1 Document processing
+
+| Requirement | Implementation | Code |
+|---|---|---|
+| PDF and Word uploads | Upload by click or drag and drop; `.pdf` and `.docx` accepted, duplicates rejected by SHA-256 hash | `app/main.py`, `app/ingestion/pipeline.py` |
+| Native text extraction | PyMuPDF reads the PDF text layer as layout blocks and detects tables; python-docx reads Word paragraphs, heading styles and tables in order | `app/ingestion/extract.py` |
+| OCR for scanned documents | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR. Mixed PDFs are handled page by page | `extract.py` → `_ocr_page` |
+| Text normalisation | Unicode NFKC, ligatures, smart quotes, words hyphenated across lines, whitespace; numbered headings detected in OCR text | `extract.py` → `normalise_text`, `_split_paragraphs` |
+| Structured information extraction | Gemini returns a JSON profile (title, type, approval status, version, date, summary) and key facts (budget, completion period, project manager, …). **A fact is kept only if its verbatim quote is found in the document** | `pipeline.py` → `profile_document` |
+| Document metadata and source references | Stored per document; every chunk keeps its page range and section heading; every fact keeps its quote, page and section | `app/schema.sql` |
+
+### 1.2 RAG and knowledge retrieval
+
+| Requirement | Implementation | Code |
+|---|---|---|
+| Chunking and vector embeddings | Structure-aware chunks (~1,200 chars, ~200 overlap, headings start chunks, tables kept whole), embedded with `gemini-embedding-001` (768-d, normalised) | `app/ingestion/chunking.py`, `app/llm.py` |
+| Vector storage and semantic search | PostgreSQL + pgvector with an HNSW cosine index | `app/schema.sql` |
+| Relevant information retrieval | Hybrid search: vector similarity + PostgreSQL full-text search, merged with Reciprocal Rank Fusion, with a relevance threshold and per-document diversity | `app/rag/retrieve.py` |
+| Answers grounded in the documents | The model answers only from numbered sources and must cite each statement | `app/rag/answer.py` |
+| Accurate source references | Every citation shows document, approval status, page/section and a verbatim quote; the quote is **verified in code** against the cited passage | `app/rag/grounding.py` |
+| Prevention of unsupported answers | (1) No relevant evidence → "not found" without calling the model. (2) The model must return `not_found` when sources are silent. (3) If no citation can be verified, the answer is replaced by "not found" | `answer.py`, `grounding.py` |
+| Conflicting information and document versions | A document register ranks documents by authority (approved > proposed/draft, then newer date). Conflicts are returned as structured data: each value, its source, and which one applies and why | `retrieve.py` → `document_register`, `answer.py` |
+| Acknowledging unavailable information | `information_gaps` list and a "Not available in the documents" panel | `answer.py`, `app/static/app.js` |
+
+### 1.3 AI report generation
+
+| Requirement | Implementation | Code |
+|---|---|---|
+| Executive summary | Generated from evidence gathered for seven report topics plus the user's focus | `app/reports.py` |
+| Key findings and supporting evidence | Each finding has evidence text and verified citations | `reports.py` → `Finding` |
+| Risks and information gaps | Risks with rating and mitigation; separate gaps and conflicts sections | `reports.py` → `Risk` |
+| Recommendations | Each recommendation has a rationale and citations | `reports.py` → `Recommendation` |
+| Source references | A source list with document, file and page/section; unverified citations marked `?` | `reports.py` → `report_to_markdown` |
+| Changes through a conversational interface | "Request changes" chat revises the full report using the same evidence plus newly retrieved passages; each revision is versioned and the chat history is stored | `reports.py` → `revise_report` |
+| Export | Download as Word (`.docx`) or Markdown | `reports.py` → `report_to_docx` |
+
+### 1.4 Submission requirements
+
+| Item | Where |
+|---|---|
+| Source code | This repository |
+| Working application / run instructions | [Section 5](#5-setup-and-running-locally) |
+| README with setup and architecture | This file |
+| Processing pipeline diagram | [Section 3](#3-processing-pipeline) and `docs/pipeline.png` |
+| Screen recording | Submitted separately (demo script in [Section 6](#6-using-the-application)) |
+| Known limitations and future improvements | [Sections 9 and 10](#9-known-limitations) |
+
+---
+
+## 2. System architecture
+
+```mermaid
+flowchart LR
+    U["User (browser)"] --> UI["Web UI<br/>HTML / CSS / JS"]
+    UI -->|REST / JSON| API["FastAPI application"]
+
+    subgraph App["Python application"]
+        API --> ING["Ingestion<br/>extract · normalise · chunk · profile"]
+        API --> RAG["RAG<br/>retrieve · answer · verify"]
+        API --> REP["Reports<br/>generate · revise · export"]
+        ING --> LLM["LLM provider layer"]
+        RAG --> LLM
+        REP --> LLM
+        ING --> OCR["Tesseract OCR"]
+    end
+
+    LLM -->|embeddings + JSON generation| GEM["Google Gemini API"]
+    ING --> DB[("PostgreSQL + pgvector")]
+    RAG --> DB
+    REP --> DB
+```
+
+| Layer | Technology | Why |
+|---|---|---|
+| Web server and API | Python, FastAPI | Typed request/response models, automatic API docs at `/docs` |
+| Database | PostgreSQL + pgvector | Documents, vectors, facts and reports in one transactional store; SQL filters and vector search together (same approach as Supabase/pgvector) |
+| PDF extraction | PyMuPDF | Text layer, layout blocks and table detection per page |
+| OCR | Tesseract | Open source, runs locally, no paid service |
+| Word extraction | python-docx | Paragraphs, heading styles and tables in document order |
+| Embeddings | `gemini-embedding-001`, 768 dimensions | Good retrieval quality, free tier |
+| Language model | Gemini Flash with fallback models | Structured JSON output validated with Pydantic |
+| UI | Plain HTML/CSS/JavaScript | No build step, easy to run and review |
+
+**Database tables**
+
+| Table | Contents |
+|---|---|
+| `documents` | File name, type, title, role, approval status, version, date, summary, page count, OCR pages |
+| `chunks` | Passage text, page range, section, 768-d embedding (HNSW index), full-text vector (GIN index) |
+| `facts` | Field, value, verbatim quote, page, section |
+| `reports` | Report JSON, its sources and version |
+| `report_messages` | Conversation history for each report |
+
+---
+
+## 3. Processing pipeline
+
+![Processing pipeline](docs/pipeline.png)
+
+### 3.1 Document ingestion (runs on upload)
+
+```mermaid
+flowchart TD
+    A["Upload PDF / DOCX"] --> B{"File type"}
+    B -->|DOCX| C["python-docx<br/>paragraphs, headings, tables"]
+    B -->|PDF| D{"Text layer on page?"}
+    D -->|Yes| E["PyMuPDF<br/>layout blocks + table rows"]
+    D -->|"No (scanned)"| F["Render 300 dpi<br/>Tesseract OCR"]
+    C --> G["Normalise text<br/>keep page + section"]
+    E --> G
+    F --> G
+    G --> H["Gemini: document profile<br/>title, type, status, version, date, key facts"]
+    H --> I{"Fact quote found<br/>in document?"}
+    I -->|Yes| J["Keep fact"]
+    I -->|No| K["Discard fact"]
+    G --> L["Structure-aware chunking<br/>~1,200 chars, 200 overlap"]
+    L --> M["Gemini embeddings<br/>with document/section header"]
+    J --> N[("PostgreSQL + pgvector")]
+    M --> N
+```
+
+### 3.2 Question answering
+
+```mermaid
+flowchart TD
+    Q["User question"] --> E1["Embed question"]
+    E1 --> R1["Vector search<br/>top 40 by cosine similarity"]
+    Q --> R2["Keyword search<br/>top 40 by full-text rank"]
+    R1 --> F["Reciprocal Rank Fusion"]
+    R2 --> F
+    F --> T{"Relevant evidence?"}
+    T -->|No| NF["Not found<br/>(model is not called)"]
+    T -->|Yes| D["Diversify: best passage from<br/>every matching document"]
+    D --> P["Prompt = document register (authority order)<br/>+ numbered sources S1..Sn and facts F1..Fm"]
+    P --> G["Gemini: JSON answer<br/>status, answer, citations + quotes,<br/>conflicts, information gaps"]
+    G --> V{"Citation quotes<br/>found in cited sources?"}
+    V -->|Yes| OK["Answer with verified evidence,<br/>conflicts and gaps"]
+    V -->|None verified| NF2["Downgraded to not found<br/>closest passages shown for review"]
+```
+
+### 3.3 Report generation and conversational revision
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Web UI
+    participant API as FastAPI
+    participant DB as PostgreSQL + pgvector
+    participant LLM as Gemini
+
+    User->>UI: Generate report (optional focus)
+    UI->>API: POST /api/reports
+    API->>DB: Retrieve evidence for 7 report topics + focus
+    API->>LLM: Register + sources → structured report (JSON schema)
+    LLM-->>API: Summary, findings, risks, gaps, recommendations + citations
+    API->>API: Verify every citation quote
+    API->>DB: Save report v1 with its sources
+    API-->>UI: Rendered report
+
+    User->>UI: "Shorten the executive summary"
+    UI->>API: POST /api/reports/{id}/messages
+    API->>DB: Load report, sources and chat history, retrieve extra evidence
+    API->>LLM: Current report + sources + instruction
+    LLM-->>API: Full revised report + short reply
+    API->>API: Verify citations again
+    API->>DB: Save v2 and chat messages
+    API-->>UI: Updated report and reply
+```
+
+---
+
+## 4. How the five test questions are answered
+
+The test documents are **Document A** (original proposal, Word), **Document B** (approved project
+update, scanned PDF) and **Document C** (risk register, PDF).
+
+| Question | How the system answers it |
+|---|---|
+| What is the currently approved project budget? | Retrieves budget passages from A and B. The register ranks B (approved) above A (proposed), so the answer gives B's figure and records A's figure as a superseded value in a conflict panel. |
+| What is the revised project completion period? | Same version logic. The cited passage comes from the scanned Document B, read by OCR, with its page number. |
+| What changed between the original proposal and the approved update? | Per-document diversity guarantees passages from both A and B; the answer lists each changed item with both values and their sources. |
+| What are the key project risks and mitigation strategies? | Risk-register table rows are extracted as rows and kept intact in chunks, so each risk is retrieved with its rating and mitigation from Document C. |
+| Who is the assigned project manager? | Answered from the highest-authority document that names a manager. If the documents name different people, the conflict and the applicable version are shown; if none names one, the answer is "not available in the documents". |
+
+**Conflicts, versions and missing information** are handled in three ways:
+
+- **Recognising conflicting information**: the model returns a `conflicts` list (value + source for
+  each document) and the UI shows a "Documents disagree" panel.
+- **Identifying the applicable version**: the document register (approved first, then newest) is
+  computed in code from metadata extracted at upload and given to the model; the answer names the
+  applicable document.
+- **Acknowledging unavailable information**: `not_found` / `partially_answered` status and an
+  information-gaps list; answers whose citations cannot be verified are downgraded.
+
+---
+
+## 5. Setup and running locally
+
+You need a free Gemini API key: https://aistudio.google.com/apikey
+
+### Option A: Docker
+
+```bash
+cp .env.example .env            # add your key to GEMINI_API_KEY=
+docker compose up --build
+```
+
+Open http://localhost:8000
+
+### Option B: Without Docker (macOS, as used during development)
+
+```bash
+# 1. System packages: OCR engine, PostgreSQL and pgvector
+brew install tesseract postgresql@18 pgvector
+brew services start postgresql@18
+/opt/homebrew/opt/postgresql@18/bin/createdb docintel
+/opt/homebrew/opt/postgresql@18/bin/psql docintel -c "CREATE EXTENSION vector;"
+
+# 2. Python environment
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# 3. Configuration
+cp .env.example .env
+# In .env set:
+#   GEMINI_API_KEY=<your key>
+#   DATABASE_URL=postgresql://<your mac user>@localhost:5432/docintel
+
+# 4. Run
+python -m uvicorn app.main:app --reload
+```
+
+Open http://localhost:8000. The database tables are created automatically on start-up.
+
+> Homebrew's `pgvector` is built for specific PostgreSQL versions. Check with
+> `ls $(brew --prefix pgvector)/share/` and install the matching `postgresql@N`.
+
+### Configuration (`.env`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | (required) | Gemini API key |
+| `GEMINI_CHAT_MODEL` | `gemini-3.5-flash` | Model for extraction, answers and reports |
+| `GEMINI_FALLBACK_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite` | Tried in order if the main model is overloaded |
+| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Embedding model |
+| `EMBEDDING_DIM` | `768` | Vector size |
+| `DATABASE_URL` | Docker database | PostgreSQL connection string |
+| `MIN_SIMILARITY` | `0.35` | Below this a passage is not treated as evidence |
+
+---
+
+## 6. Using the application
+
+**Left panel, document register.** Add the three documents. Each card shows its authority rank
+(D1 = highest), approval status, type, date, whether OCR was used, and the number of indexed
+passages and key facts. "Key facts" shows the extracted facts with their page/section.
+
+**Ask the documents.** Type a question or click one of the five assessment questions. The answer
+shows its status, the applicable document, any conflict between documents, information that is
+not available, and an evidence panel with the verified quote for each citation. Clicking a
+citation marker (`S1`) highlights its evidence.
+
+**Business report.** Generate a report (optionally with a focus, or click a suggested focus such as
+"Proposal vs approved update"). Ask for changes in the "Request changes" panel or click a suggested
+change. Download the report as Word or Markdown.
+
+### Demo script (screen recording)
+
+1. Upload Document A, B and C; point out that B is read with OCR and ranked D1 as approved.
+2. Open "Key facts" on Document B.
+3. Ask the five assessment questions; show the conflict panel and the evidence quotes.
+4. Ask a question the documents cannot answer (e.g. "What is the insurance policy number?") to show "not found".
+5. Generate a report with the "Proposal vs approved update" focus.
+6. Request a change ("Add a finding comparing the original and approved budget") and show version 2.
+7. Download the Word file.
+
+---
+
+## 7. Technical decisions
+
+- **PostgreSQL + pgvector instead of a separate vector database.** One transactional store;
+  deleting a document removes its vectors; SQL combines vector search, full-text search and filters.
+- **Hybrid retrieval.** Vector search finds meaning; keyword search finds exact amounts, names and
+  reference codes that embeddings can miss. Reciprocal Rank Fusion merges both without tuning weights.
+- **Per-document diversity.** Comparison questions always receive evidence from every relevant
+  document, not just the closest one.
+- **Version precedence in code, not only in the prompt.** Status and dates are extracted at upload
+  and passed as a ranked register, which makes the "applicable version" decision explainable.
+- **Structured JSON everywhere.** Every model response is validated against a Pydantic schema, so
+  code can check citations and the UI never parses free text.
+- **Two layers of hallucination defence.** Prompt rules (cite or say not found) plus code checks
+  (quotes must exist in the cited source; unverifiable answers are downgraded; extracted facts
+  without a matching quote are discarded).
+- **Embedding header.** Each chunk is embedded with its document title, status, date and section,
+  so retrieval can tell versions apart.
+- **Resilient AI calls.** Temporary Gemini errors (503, 429) are retried with backoff, then fallback
+  models are tried; permanent errors fail fast with a clear message.
+- **Provider abstraction.** All AI calls go through one interface (`app/llm.py`), so a local model
+  (e.g. Ollama) can be added without changing the pipeline. Tests use an offline fake provider.
+
+---
+
+## 8. Testing
+
+20 automated tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF
+tables), chunking, quote verification, upload and duplicate handling, fact filtering, authority
+ranking, grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path,
+report generation, revision and export, and Gemini retry/fallback behaviour.
+
+They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
+
+```bash
+pip install -r requirements-dev.txt
+createdb docintel_test && psql docintel_test -c "CREATE EXTENSION vector;"
+TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
+```
+
+`samples/` contains fictional test documents in the same three formats (created by
+`scripts/make_samples.py`) with deliberately conflicting values. The assessment documents are
+uploaded through the UI.
+
+---
+
+## 9. Known limitations
+
+- Document status and dates are extracted by the model; if a document does not state its approval
+  status, ranking falls back to "unknown" and the document date.
+- Word files have no fixed pages, so their references use section headings instead of page numbers.
+- OCR uses Tesseract with English and default settings; handwriting and complex scanned tables are
+  not reliably extracted, and there is no per-page OCR confidence score.
+- The quote check tolerates OCR noise (≥85% word match); it can occasionally accept a near-quote or
+  reject a correct but paraphrased quote. Both cases are flagged in the UI.
+- Processing is synchronous; large files block the request until extraction and embedding finish.
+- Single-user demo: no authentication or per-user access control.
+- Extracted facts sent to the model are limited to documents found by retrieval; large collections
+  would need finer filtering.
+- No automated answer-quality evaluation set yet beyond the unit and integration tests.
+
+## 10. Proposed future improvements
+
+1. **Evaluation harness**: a gold question set (including the five assessment questions) measuring
+   retrieval recall@k, citation accuracy and faithfulness in CI.
+2. **Background ingestion queue** with job status for large files and batches.
+3. **Layout-aware OCR** (e.g. Azure Document Intelligence) for scanned tables, with confidence scores.
+4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
+5. **Authentication and row-level security** (Entra ID / SSO + PostgreSQL RLS).
+6. **Explicit version links** set by users (document X supersedes Y), not only inferred.
+7. **Source viewer**: show the original page next to each citation; stream answers as they are generated.
+8. **Local model option** (Ollama) for fully offline or sensitive deployments.
+
+---
+
+## 11. Project structure and API
+
+```
+app/
+  main.py              FastAPI routes
+  config.py            Settings from environment variables
+  db.py, schema.sql    PostgreSQL + pgvector connection and schema
+  llm.py               LLM provider layer (Gemini with retry/fallback; offline fake for tests)
+  text_utils.py        Quote verification
+  ingestion/
+    extract.py         PDF/DOCX extraction, OCR, normalisation
+    chunking.py        Structure-aware chunking
+    pipeline.py        Profile + fact extraction, embeddings, storage
+  rag/
+    retrieve.py        Hybrid retrieval, document register
+    answer.py          Grounded answers, conflicts, gaps
+    grounding.py       Citation verification
+  reports.py           Report generation, revision, export
+  static/              Web UI (HTML, CSS, JS, icons)
+tests/                 pytest suite (20 tests)
+scripts/make_samples.py
+samples/               Fictional test documents
+docs/pipeline.png      Pipeline diagram (source: docs/pipeline.dot)
+```
+
+Interactive API docs: http://localhost:8000/docs
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/documents` | Upload and process a file |
+| GET | `/api/documents` | Document register (authority order) |
+| GET | `/api/documents/{id}` | Summary, key facts and chunks of a document |
+| DELETE | `/api/documents/{id}` | Remove a document and its passages |
+| POST | `/api/ask` | `{"question": "..."}` → grounded answer |
+| POST | `/api/reports` | `{"request": "optional focus"}` → new report |
+| POST | `/api/reports/{id}/messages` | `{"instruction": "..."}` → revised report |
+| GET | `/api/reports/{id}/export?format=docx\|md` | Download the report |
+
+---
+
+## AI-assisted development
+
+As permitted by the assessment, I used **Claude (Anthropic)** as an AI coding assistant to build
+this project faster and to a higher standard.
+
+| Area | My role | How Claude helped |
+|---|---|---|
+| Requirements and scope | Read the brief, defined what to build and the order of work | Mapped each requirement to a component and a checklist (Section 1) |
+| Technology choices | Chose Python/FastAPI, PostgreSQL + pgvector and Gemini, in line with the AEC stack | Explained trade-offs (pgvector vs a separate vector store, hybrid search, embedding size) |
+| Implementation | Reviewed the code, ran it locally and requested changes | Drafted the extraction, OCR, chunking, retrieval, grounding and report modules |
+| Testing and debugging | Tested with the real assessment documents; reported errors from my machine | Wrote the automated tests; diagnosed setup and runtime issues (pgvector version, Gemini 503 errors) and added retry/fallback |
+| User interface | Defined how it should look for a professional demo and asked for improvements | Designed and built the web interface |
+| Documentation | Reviewed the content against the assessment | Drafted this README and the workflow diagrams |
+
+I am responsible for the final result: I ran and tested the application end to end, and I can
+explain the architecture, the technical decisions, the prompts and the safeguards against
+unsupported answers described in this document.
