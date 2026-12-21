@@ -1,0 +1,127 @@
+"""Grounded question answering with conflict detection and refusal."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.llm import get_provider
+from app.rag.grounding import Citation, check_citations, cited_ids, clean_markers
+from app.rag.retrieve import build_sources, document_register, format_register, format_sources
+
+
+class ConflictValue(BaseModel):
+    value: str
+    source_id: str
+
+
+class Conflict(BaseModel):
+    topic: str
+    values: list[ConflictValue]
+    resolution: str = Field(description="Which value applies and why (approval status, date)")
+
+
+class AnswerModel(BaseModel):
+    status: Literal["answered", "partially_answered", "not_found"]
+    answer: str = Field(description="Answer in markdown with [S#]/[F#] citation markers")
+    applicable_document: str | None = Field(None, description="Title of the document the answer relies on")
+    citations: list[Citation] = Field(default_factory=list)
+    conflicts: list[Conflict] = Field(default_factory=list)
+    information_gaps: list[str] = Field(default_factory=list)
+
+
+ANSWER_SYSTEM = """You are a document research assistant for business project documents.
+You answer ONLY from the numbered SOURCES and the DOCUMENT REGISTER provided.
+
+Grounding rules:
+1. Every factual statement must have a citation marker like [S2] or [F1] pointing to a source
+   that states it. Add each one to `citations` with a short verbatim quote (copied exactly,
+   max ~25 words) from that source.
+2. Never use outside knowledge, never guess, never calculate values the sources do not support.
+3. If the sources do not contain the answer, set status "not_found" and say plainly which
+   information is not available in the uploaded documents. Do not fill the gap.
+4. If only part of the question is answered, use "partially_answered" and list what is
+   missing in `information_gaps`.
+
+Versions and conflicts:
+5. Documents can disagree (e.g. a proposal vs a later approved update). Use the DOCUMENT
+   REGISTER: an approved document outranks a proposal/draft, and a later date outranks an
+   earlier one. Lower precedence number = higher authority.
+6. When sources give different values for the same item, record a `conflicts` entry with
+   every value and its source, say which value currently applies and why, and answer with
+   the applicable value while mentioning the superseded one.
+7. Set `applicable_document` to the title of the document your answer relies on.
+
+Style: concise, factual, plain business English."""
+
+
+def answer_question(question: str) -> dict:
+    question = question.strip()
+    sources = build_sources([question])
+    register = document_register()
+
+    if not sources:
+        return {
+            "question": question,
+            "status": "not_found",
+            "answer": "I could not find any information about this in the uploaded documents.",
+            "applicable_document": None,
+            "citations": [],
+            "conflicts": [],
+            "information_gaps": [question],
+            "sources": [],
+            "warnings": ["No relevant passages passed the retrieval threshold."],
+        }
+
+    prompt = (
+        f"DOCUMENT REGISTER (precedence order):\n{format_register(register)}\n\n"
+        f"SOURCES:\n{format_sources(sources)}\n\n"
+        f"QUESTION: {question}"
+    )
+    result = get_provider().generate_json("answer", ANSWER_SYSTEM, prompt, AnswerModel)
+
+    answer_text = clean_markers(result["answer"], sources)
+    citations = check_citations(result["citations"], sources)
+    # Citations listed only in the text (not in the citations array) still count as references.
+    listed = {c["source_id"] for c in citations}
+    by_id = {s.source_id: s for s in sources}
+    for sid in sorted(cited_ids(answer_text) - listed):
+        if sid in by_id:
+            citations.append({**by_id[sid].to_dict(), "quote": None, "verified": False})
+
+    warnings: list[str] = []
+    status = result["status"]
+    verified = [c for c in citations if c["verified"]]
+    if status != "not_found" and not verified:
+        warnings.append(
+            "The model's answer could not be matched to a verbatim quote in the sources, "
+            "so it is treated as unsupported."
+        )
+        status = "not_found"
+        answer_text = (
+            "I could not find a verifiable answer in the uploaded documents. "
+            "The closest passages are listed as sources below for manual review."
+        )
+    elif len(verified) < len(citations):
+        warnings.append(f"{len(citations) - len(verified)} citation(s) could not be verified word-for-word.")
+
+    conflicts = []
+    for conflict in result["conflicts"]:
+        values = [
+            {**v, "document_title": by_id[v["source_id"]].document_title if v["source_id"] in by_id else None}
+            for v in conflict["values"]
+        ]
+        conflicts.append({**conflict, "values": values})
+
+    return {
+        "question": question,
+        "status": status,
+        "answer": answer_text,
+        "applicable_document": result.get("applicable_document"),
+        "citations": citations,
+        "conflicts": conflicts,
+        "information_gaps": result["information_gaps"],
+        "sources": [s.to_dict() for s in sources],
+        "warnings": warnings,
+    }
