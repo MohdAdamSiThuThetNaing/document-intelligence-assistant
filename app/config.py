@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     # OCR: pages with fewer native-text characters than this are OCR'd.
     ocr_min_chars: int = 40
     ocr_dpi: int = 300
+    # Pages whose average OCR word confidence is below this are flagged in the data notes.
+    ocr_low_confidence: float = 80.0
 
     max_upload_mb: int = 25
 
