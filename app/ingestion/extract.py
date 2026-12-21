@@ -106,13 +106,20 @@ def _split_paragraphs(text: str) -> list[str]:
 _HEADING = re.compile(r"^(\d+(\.\d+)*\.?\s+)?[A-Z][A-Za-z0-9 &/,()'-]{2,70}$")
 
 
-def _looks_like_heading(paragraph: str) -> bool:
-    return (
-        "\n" not in paragraph
-        and len(paragraph) <= 80
-        and not paragraph.endswith((".", ",", ";"))
-        and bool(_HEADING.match(paragraph))
-    )
+def _looks_like_heading(paragraph: str, numbered_only: bool = False) -> bool:
+    """Heuristic heading detection.
+
+    OCR output loses font sizes, so for scanned pages only numbered headings
+    ("3. Revised schedule", "R-01 ...") count; otherwise table rows such as
+    "Approved budget AUD 120,000" would be mistaken for headings.
+    """
+    if "\n" in paragraph or len(paragraph) > 80 or paragraph.endswith((".", ",", ";", ":")):
+        return False
+    if _NUMBERED_HEADING.match(paragraph) or re.match(r"^[A-Z]{1,3}-\d{1,3}\s+[A-Z]", paragraph):
+        return True
+    if numbered_only or re.search(r"\d[\d,.]*\d|\$|AUD|USD", paragraph):
+        return False
+    return bool(_HEADING.match(paragraph))
 
 
 # --------------------------------------------------------------------------- PDF
@@ -190,7 +197,7 @@ def extract_pdf(data: bytes) -> ExtractedDocument:
                 blocks.append(Block(text, page=index, section=section, kind="table"))
                 continue
             for paragraph in _split_paragraphs(text):
-                if _looks_like_heading(paragraph):
+                if _looks_like_heading(paragraph, numbered_only=index in ocr_pages):
                     section = paragraph
                     blocks.append(Block(paragraph, page=index, section=section, kind="heading"))
                 else:
