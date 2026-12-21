@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import uuid
+from urllib.parse import quote
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -129,8 +131,6 @@ def me(user: dict = Depends(current_user)):
 
 @app.post("/api/workspaces", status_code=201)
 def create_workspace(body: WorkspaceRequest, user: dict = Depends(current_user)):
-    import uuid
-
     workspace_id = str(uuid.uuid4())
     with connection() as conn, conn.transaction():
         conn.execute("INSERT INTO workspaces (id, name) VALUES (%s,%s)", (workspace_id, body.name.strip()))
@@ -168,25 +168,84 @@ def add_member(body: MemberRequest, ctx: Context = Owner):
 
 
 @app.post("/api/documents", status_code=202)
-async def upload_document(file: UploadFile = File(...), ctx: Context = Editor):
-    """Validate the file now, then process it in the background. Returns the job to poll."""
+async def upload_document(file: UploadFile = File(...), replaces: str | None = None, ctx: Context = Editor):
+    """Validate the file now, then process it in the background. Returns the job to poll.
+
+    With `?replaces=<document id>` the upload is a new version of that document: the old version
+    stays in the register as superseded history.
+    """
     data = await file.read()
     try:
         filename, file_type = validate_upload(file.filename or "upload", data)
     except UploadRejected as exc:
         raise HTTPException(exc.status, str(exc)) from None
+    if replaces:
+        try:
+            replaces = str(uuid.UUID(replaces))
+        except ValueError:
+            raise HTTPException(404, "The document to replace was not found.") from None
     file_hash = hashlib.sha256(data).hexdigest()
     with connection() as conn:
+        if replaces:
+            old = conn.execute(
+                "SELECT id FROM documents WHERE id = %s AND workspace_id = %s", (replaces, ctx.workspace_id)
+            ).fetchone()
+            if old is None:
+                raise HTTPException(404, "The document to replace was not found.")
         existing = conn.execute(
             "SELECT id FROM documents WHERE workspace_id = %s AND file_hash = %s", (ctx.workspace_id, file_hash)
         ).fetchone()
     if existing:
+        if replaces and str(existing["id"]) == replaces:
+            raise HTTPException(409, "This file is identical to the current version. Use Reindex to process it again.")
         raise HTTPException(409, f"This file is already in the workspace (document {existing['id']}).")
     if jobs.active_ingest_with_hash(ctx.workspace_id, file_hash):
         raise HTTPException(409, "This file is already being processed.")
+    label = f"Replace with {filename}" if replaces else f"Process {filename}"
     return jobs.enqueue(
-        "ingest", ctx.workspace_id, ctx.user_id, f"Process {filename}",
-        {"filename": filename, "file_type": file_type, "file_hash": file_hash, "size": len(data)}, data,
+        "ingest", ctx.workspace_id, ctx.user_id, label,
+        {"filename": filename, "file_type": file_type, "file_hash": file_hash, "size": len(data), "replaces": replaces},
+        data,
+    )
+
+
+@app.post("/api/documents/reindex", status_code=202)
+def reindex_all(ctx: Context = Editor):
+    """Rebuild text, facts and passages of every document from its stored original file."""
+    return jobs.reindex(ctx.workspace_id, ctx.user_id)
+
+
+@app.post("/api/documents/{document_id}/reindex", status_code=202)
+def reindex_document(document_id: str, ctx: Context = Editor):
+    result = jobs.reindex(ctx.workspace_id, ctx.user_id, [document_id])
+    if not result["queued"]:
+        if not result["skipped"]:
+            raise HTTPException(404, "Document not found.")
+        raise HTTPException(409, result["skipped"][0]["reason"])
+    return result["queued"][0]
+
+
+MEDIA_TYPES = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "csv": "text/csv",
+}
+
+
+@app.get("/api/documents/{document_id}/file")
+def download_original(document_id: str, ctx: Context = Viewer):
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT d.filename, d.file_type, f.data FROM documents d JOIN document_files f ON f.document_id = d.id "
+            "WHERE d.id = %s AND d.workspace_id = %s",
+            (document_id, ctx.workspace_id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "The original file is not stored for this document.")
+    return Response(
+        bytes(row["data"]), media_type=MEDIA_TYPES.get(row["file_type"], "application/octet-stream"),
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['filename'])}"},
     )
 
 
@@ -196,7 +255,8 @@ def list_documents(ctx: Context = Viewer):
         rows = conn.execute(
             """SELECT d.id, d.filename, d.file_type, d.title, d.doc_role, d.status, d.version_label,
                       d.document_date, d.page_count, d.ocr_pages, d.extraction_method, d.created_at,
-                      d.data_summary, d.quality_notes,
+                      d.data_summary, d.quality_notes, d.indexed_at,
+                      EXISTS (SELECT 1 FROM document_files f WHERE f.document_id = d.id) AS has_original,
                       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count,
                       (SELECT count(*) FROM facts f WHERE f.document_id = d.id) AS fact_count
                FROM documents d WHERE d.workspace_id = %s""",

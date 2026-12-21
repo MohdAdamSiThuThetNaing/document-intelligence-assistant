@@ -120,6 +120,7 @@ document.addEventListener("click", (e) => {
 
 async function loadDocuments() {
   const docs = await api("/api/documents");
+  $("#reindex-all").hidden = currentRole() === "viewer" || !docs.some((d) => d.has_original);
   const list = $("#documents");
   if (!docs.length) {
     list.innerHTML = '<li class="register-empty">No documents yet. Add the project documents to start.</li>';
@@ -142,9 +143,15 @@ async function loadDocuments() {
         <div class="doc-facts">${formatDate(d.document_date)} · ${d.file_type.toUpperCase()}${d.page_count ? `, ${d.page_count} p.` : ""} · ${ocr}</div>
         <div class="doc-facts">${d.chunk_count} passages indexed, ${d.fact_count} key facts</div>
         ${d.superseded_by ? `<div class="doc-facts superseded-note">Superseded by ${esc(d.superseded_by)}</div>` : ""}
+        ${d.has_original ? "" : '<div class="doc-facts hint">Uploaded before original files were kept: upload it again once to enable Reindex.</div>'}
         <div class="doc-actions">
           <button class="textlink" data-details="${d.id}" aria-expanded="false">Key facts</button>
-          <button class="textlink danger" data-delete="${d.id}">Remove</button>
+          ${d.has_original ? `<button class="textlink" data-download="${d.id}" data-name="${esc(d.filename)}">Original</button>` : ""}
+          <span class="edit-only">
+            <button class="textlink" data-replace="${d.id}" title="Upload a new version; this one is kept as superseded history">Replace</button>
+            ${d.has_original ? `<button class="textlink" data-reindex="${d.id}" title="Process the stored file again">Reindex</button>` : ""}
+            <button class="textlink danger" data-delete="${d.id}">Remove</button>
+          </span>
         </div>
         <div id="details-${d.id}" class="doc-details" hidden></div>
       </div>
@@ -170,8 +177,22 @@ async function toggleDetails(button) {
     ${d.quality_notes && d.quality_notes.length ? `<div class="quality-notes"><strong>Data notes</strong><ul>${d.quality_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}`;
 }
 
+let replaceTarget = null;
+
 $("#documents").addEventListener("click", async (e) => {
-  if (e.target.dataset.details) await toggleDetails(e.target);
+  const t = e.target;
+  const status = $("#upload-status");
+  status.classList.remove("error");
+  try {
+    if (t.dataset.download) await download(`/api/documents/${t.dataset.download}/file`, t.dataset.name);
+    if (t.dataset.replace) { replaceTarget = t.dataset.replace; $("#replace-input").click(); }
+    if (t.dataset.reindex) {
+      await api(`/api/documents/${t.dataset.reindex}/reindex`, { method: "POST" });
+      status.textContent = "Reindex queued. The document stays searchable until the new index is ready.";
+      refreshJobs();
+    }
+  } catch (err) { status.classList.add("error"); status.textContent = err.message; }
+  if (t.dataset.details) await toggleDetails(t);
   if (e.target.dataset.delete && confirm("Remove this document and its indexed passages?")) {
     await api(`/api/documents/${e.target.dataset.delete}`, { method: "DELETE" });
     loadDocuments();
@@ -198,7 +219,7 @@ async function uploadFiles(files) {
 let jobTimer = null;
 let showFinished = false;
 const seenFinished = new Set();
-const KIND_DONE = { ingest: "Added to the document register.", report: "Report ready.", analyze: "Document analysis updated." };
+const KIND_DONE = { ingest: "Added to the document register.", report: "Report ready.", analyze: "Document analysis updated.", reindex: "Reindexed." };
 const JOB_LABEL = { queued: "Waiting", running: "Running", succeeded: "Done", failed: "Failed", cancelled: "Cancelled" };
 
 function jobRow(j) {
@@ -241,7 +262,7 @@ async function refreshJobs() {
   for (const j of list) {
     if (j.status !== "succeeded" || seenFinished.has(j.id)) continue;
     seenFinished.add(j.id);
-    if (j.kind === "ingest" || j.kind === "analyze") docsChanged = true;
+    if (["ingest", "analyze", "reindex"].includes(j.kind)) docsChanged = true;
     if (j.kind === "analyze" && !$("#view-analysis").hidden) loadAnalysis();
     if (j.kind === "report" && j.id === pendingReportJob) {
       pendingReportJob = null;
@@ -273,6 +294,33 @@ $("#jobs").addEventListener("click", async (e) => {
       if (el.hidden) await showLog(t.dataset.jobLog, el); else el.hidden = true;
     }
   } catch (err) { $("#upload-status").classList.add("error"); $("#upload-status").textContent = err.message; }
+});
+
+$("#replace-input").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || !replaceTarget) return;
+  const status = $("#upload-status");
+  const form = new FormData();
+  form.append("file", file);
+  try {
+    await api(`/api/documents?replaces=${encodeURIComponent(replaceTarget)}`, { method: "POST", body: form });
+    status.classList.remove("error");
+    status.textContent = `${file.name} is being processed as the new version. The old version will be kept as superseded.`;
+  } catch (err) { status.classList.add("error"); status.textContent = err.message; }
+  replaceTarget = null;
+  refreshJobs();
+});
+
+$("#reindex-all").addEventListener("click", async () => {
+  const status = $("#upload-status");
+  try {
+    const r = await api("/api/documents/reindex", { method: "POST" });
+    status.classList.toggle("error", r.queued.length === 0 && r.skipped.length > 0);
+    status.textContent = `${r.queued.length} document${r.queued.length === 1 ? "" : "s"} queued for reindexing.`
+      + (r.skipped.length ? ` Skipped: ${r.skipped.map((x) => `${x.filename} (${x.reason})`).join("; ")}` : "");
+    refreshJobs();
+  } catch (err) { status.classList.add("error"); status.textContent = err.message; }
 });
 
 $("#file-input").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; if (files.length) uploadFiles(files); });

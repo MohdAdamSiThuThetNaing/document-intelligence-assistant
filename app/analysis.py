@@ -189,8 +189,12 @@ def analyse_workspace(workspace_id: str, progress=lambda _p, _s: None) -> dict:
 
 def _store(workspace_id: str, relations: list, conflicts: list, gaps: list, documents: int) -> None:
     with connection() as conn, conn.transaction():
-        conn.execute("DELETE FROM document_relations WHERE workspace_id = %s", (workspace_id,))
+        conn.execute("DELETE FROM document_relations WHERE workspace_id = %s AND origin = 'analysis'", (workspace_id,))
+        manual = {(str(r["source_id"]), str(r["target_id"])) for r in conn.execute(
+            "SELECT source_id, target_id FROM document_relations WHERE workspace_id = %s", (workspace_id,)).fetchall()}
         for r in relations:
+            if (r["source_id"], r["target_id"]) in manual:
+                continue  # a link the user made by replacing the file already says this
             conn.execute(
                 "INSERT INTO document_relations (id, workspace_id, source_id, target_id, relation, quote, explanation) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s)",
@@ -215,7 +219,7 @@ def get_analysis(workspace_id: str) -> dict:
     with connection() as conn:
         row = conn.execute("SELECT * FROM workspace_analysis WHERE workspace_id = %s", (workspace_id,)).fetchone()
         relations = conn.execute(
-            "SELECT source_id, target_id, relation, quote, explanation FROM document_relations "
+            "SELECT source_id, target_id, relation, quote, explanation, origin FROM document_relations "
             "WHERE workspace_id = %s ORDER BY relation, created_at",
             (workspace_id,),
         ).fetchall()
@@ -231,7 +235,7 @@ def get_analysis(workspace_id: str) -> dict:
         "current_documents": len(register),
         "relationships": [
             {"source": label(str(r["source_id"])), "target": label(str(r["target_id"])), "relation": r["relation"],
-             "quote": r["quote"], "explanation": r["explanation"]}
+             "quote": r["quote"], "explanation": r["explanation"], "origin": r["origin"]}
             for r in relations
         ],
         "conflicts": row["conflicts"] if row else [],

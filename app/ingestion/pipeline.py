@@ -161,16 +161,26 @@ def _no_progress(_percent: int, _stage: str) -> None:
 EMBED_BATCH = 32
 
 
+class DocumentGone(Exception):
+    """The document to reindex was removed while the job was waiting."""
+
+
 def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = None,
-           progress: Callable[[int, str], None] = _no_progress) -> str:
-    """Process one file and store it. `progress(percent, stage)` is called between steps and may
-    raise to stop the work (cancel); nothing is written until the final transaction."""
+           progress: Callable[[int, str], None] = _no_progress, document_id: str | None = None) -> str:
+    """Process one file and store it, with its original bytes (needed to reindex later).
+
+    With `document_id`, the existing document is reindexed in place: its text, facts and passages
+    are rebuilt from the stored file, and its id (so its relationships and links) stays the same.
+    `progress(percent, stage)` is called between steps and may raise to stop the work (cancel);
+    nothing is written until the final transaction.
+    """
     settings = get_settings()
     progress(5, "Checking for duplicates")
     file_hash = hashlib.sha256(data).hexdigest()
     with connection() as conn:
         row = conn.execute(
-            "SELECT id FROM documents WHERE workspace_id = %s AND file_hash = %s", (workspace_id, file_hash)
+            "SELECT id FROM documents WHERE workspace_id = %s AND file_hash = %s AND id IS DISTINCT FROM %s",
+            (workspace_id, file_hash, document_id),
         ).fetchone()
     if row:
         raise DuplicateDocument(str(row["id"]))
@@ -187,22 +197,42 @@ def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = 
         vectors.extend(get_provider().embed_documents(texts[start:start + EMBED_BATCH]))
 
     progress(95, "Saving to the database")
-    document_id = str(uuid.uuid4())
+    reindex = document_id is not None
+    document_id = document_id or str(uuid.uuid4())
+    values = (
+        filename, doc.file_type, file_hash, profile["title"], profile["doc_role"], profile["status"],
+        profile.get("version_label"), _parse_date(profile.get("document_date")), profile.get("project_name"),
+        profile["summary"], doc.page_count, doc.ocr_pages, doc.method,
+        Jsonb(doc.structured) if doc.structured is not None else None, doc.data_summary,
+        Jsonb(doc.quality_notes), Jsonb(profile.get("references", [])), Jsonb(profile.get("open_items", [])),
+    )
     with connection() as conn, conn.transaction():
+        if reindex:
+            updated = conn.execute(
+                """UPDATE documents SET filename=%s, file_type=%s, file_hash=%s, title=%s, doc_role=%s, status=%s,
+                       version_label=%s, document_date=%s, project_name=%s, summary=%s, page_count=%s,
+                       ocr_pages=%s, extraction_method=%s, structured=%s, data_summary=%s, quality_notes=%s,
+                       doc_references=%s, open_items=%s, indexed_at=now()
+                   WHERE id = %s AND workspace_id = %s""",
+                (*values, document_id, workspace_id),
+            )
+            if updated.rowcount == 0:
+                raise DocumentGone(document_id)
+            conn.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+            conn.execute("DELETE FROM facts WHERE document_id = %s", (document_id,))
+        else:
+            conn.execute(
+                """INSERT INTO documents (id, workspace_id, uploaded_by, filename, file_type, file_hash, title,
+                       doc_role, status, version_label, document_date, project_name, summary, page_count,
+                       ocr_pages, extraction_method, structured, data_summary, quality_notes, doc_references,
+                       open_items, indexed_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())""",
+                (document_id, workspace_id, user_id, *values),
+            )
         conn.execute(
-            """INSERT INTO documents (id, workspace_id, uploaded_by, filename, file_type, file_hash, title,
-                   doc_role, status, version_label, document_date, project_name, summary, page_count,
-                   ocr_pages, extraction_method, structured, data_summary, quality_notes, doc_references,
-                   open_items)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (
-                document_id, workspace_id, user_id, filename, doc.file_type, file_hash, profile["title"],
-                profile["doc_role"], profile["status"], profile.get("version_label"),
-                _parse_date(profile.get("document_date")), profile.get("project_name"),
-                profile["summary"], doc.page_count, doc.ocr_pages, doc.method,
-                Jsonb(doc.structured) if doc.structured is not None else None, doc.data_summary,
-                Jsonb(doc.quality_notes), Jsonb(profile.get("references", [])), Jsonb(profile.get("open_items", [])),
-            ),
+            "INSERT INTO document_files (document_id, data, size) VALUES (%s,%s,%s) "
+            "ON CONFLICT (document_id) DO UPDATE SET data = EXCLUDED.data, size = EXCLUDED.size",
+            (document_id, data, len(data)),
         )
         with conn.cursor() as cur:
             cur.executemany(

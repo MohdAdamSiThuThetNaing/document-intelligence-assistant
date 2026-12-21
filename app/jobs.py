@@ -236,15 +236,85 @@ def _run_ingest(job: dict, progress: Progress) -> dict:
     from app.ingestion.extract import ExtractionError
     from app.ingestion.pipeline import DuplicateDocument, ingest
 
+    workspace_id = str(job["workspace_id"])
+    user_id = str(job["created_by"]) if job["created_by"] else None
+    replaces = job["payload"].get("replaces")
     try:
-        document_id = ingest(job["payload"]["filename"], bytes(job["input"]), str(job["workspace_id"]),
-                             str(job["created_by"]) if job["created_by"] else None, progress=progress)
+        document_id = ingest(job["payload"]["filename"], bytes(job["input"]), workspace_id, user_id, progress=progress)
     except DuplicateDocument as dup:
         raise PermanentError(f"This file is already in the workspace (document {dup.document_id}).") from None
     except ExtractionError as exc:
         raise PermanentError(str(exc)) from None
-    enqueue_analysis(str(job["workspace_id"]), str(job["created_by"]) if job["created_by"] else None)
+    if replaces:
+        _link_replacement(workspace_id, document_id, replaces, job["payload"]["filename"])
+    enqueue_analysis(workspace_id, user_id)
+    return {"document_id": document_id, "replaces": replaces}
+
+
+def _link_replacement(workspace_id: str, new_id: str, old_id: str, filename: str) -> None:
+    """A replacement upload supersedes the old version, which stays as history."""
+    with connection() as conn:
+        old = conn.execute(
+            "SELECT filename FROM documents WHERE id = %s AND workspace_id = %s", (old_id, workspace_id)
+        ).fetchone()
+        if old is None:
+            return  # the old version was removed meanwhile
+        conn.execute(
+            "INSERT INTO document_relations (id, workspace_id, source_id, target_id, relation, quote, explanation, origin) "
+            "VALUES (%s,%s,%s,%s,'supersedes',%s,%s,'user')",
+            (str(uuid.uuid4()), workspace_id, new_id, old_id, f"Uploaded {filename} as a new version of {old['filename']}.",
+             "Replaced by a user upload."),
+        )
+
+
+def _run_reindex(job: dict, progress: Progress) -> dict:
+    from app.ingestion.extract import ExtractionError
+    from app.ingestion.pipeline import DocumentGone, DuplicateDocument, ingest
+
+    document_id = job["payload"]["document_id"]
+    workspace_id = str(job["workspace_id"])
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT d.filename, f.data FROM documents d JOIN document_files f ON f.document_id = d.id "
+            "WHERE d.id = %s AND d.workspace_id = %s",
+            (document_id, workspace_id),
+        ).fetchone()
+    if row is None:
+        raise PermanentError("The document or its original file is no longer stored. Upload it again.")
+    try:
+        ingest(row["filename"], bytes(row["data"]), workspace_id, progress=progress, document_id=document_id)
+    except DocumentGone:
+        raise PermanentError("The document was removed before it could be reindexed.") from None
+    except (DuplicateDocument, ExtractionError) as exc:
+        raise PermanentError(str(exc)) from None
     return {"document_id": document_id}
+
+
+def reindex(workspace_id: str, user_id: str | None, document_ids: list[str] | None = None) -> dict:
+    """Queue a reindex job for each document with a stored original (all documents by default)."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT d.id, d.filename, f.document_id IS NOT NULL AS stored FROM documents d "
+            "LEFT JOIN document_files f ON f.document_id = d.id "
+            "WHERE d.workspace_id = %s AND (%s::uuid[] IS NULL OR d.id = ANY(%s::uuid[])) ORDER BY d.filename",
+            (workspace_id, document_ids, document_ids),
+        ).fetchall()
+        busy = {r["payload"]["document_id"] for r in conn.execute(
+            "SELECT payload FROM jobs WHERE workspace_id = %s AND kind = 'reindex' AND status IN ('queued','running')",
+            (workspace_id,)).fetchall()}
+    queued, skipped = [], []
+    for r in rows:
+        if not r["stored"]:
+            skipped.append({"id": str(r["id"]), "filename": r["filename"],
+                            "reason": "Uploaded before original files were kept. Upload it again once."})
+        elif str(r["id"]) in busy:
+            skipped.append({"id": str(r["id"]), "filename": r["filename"], "reason": "Already being reindexed."})
+        else:
+            queued.append(enqueue("reindex", workspace_id, user_id, f"Reindex {r['filename']}",
+                                  {"document_id": str(r["id"]), "filename": r["filename"]}))
+    if queued:
+        enqueue_analysis(workspace_id, user_id, run_last=True)
+    return {"queued": queued, "skipped": skipped}
 
 
 def _run_report(job: dict, progress: Progress) -> dict:
@@ -264,20 +334,23 @@ def _run_analyze(job: dict, progress: Progress) -> dict:
     return analyse_workspace(str(job["workspace_id"]), progress=progress)
 
 
-def enqueue_analysis(workspace_id: str, user_id: str | None = None) -> dict | None:
-    """Queue a workspace analysis unless one is already waiting (a waiting one will see the latest state)."""
+def enqueue_analysis(workspace_id: str, user_id: str | None = None, run_last: bool = False) -> dict | None:
+    """Queue a workspace analysis unless one is already waiting (a waiting one will see the latest state).
+    With run_last, a waiting analysis is moved behind the jobs queued just before it."""
     with connection() as conn:
         waiting = conn.execute(
             "SELECT id FROM jobs WHERE workspace_id = %s AND kind = 'analyze' AND status = 'queued' LIMIT 1",
             (workspace_id,),
         ).fetchone()
+        if waiting and run_last:
+            conn.execute("UPDATE jobs SET created_at = now() WHERE id = %s", (waiting["id"],))
     if waiting:
         return None
     return enqueue("analyze", workspace_id, user_id, "Compare documents: versions, conflicts, gaps")
 
 
 HANDLERS: dict[str, Callable[[dict, Progress], dict]] = {
-    "ingest": _run_ingest, "report": _run_report, "analyze": _run_analyze,
+    "ingest": _run_ingest, "report": _run_report, "analyze": _run_analyze, "reindex": _run_reindex,
 }
 
 

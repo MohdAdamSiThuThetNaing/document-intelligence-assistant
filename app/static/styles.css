@@ -120,7 +120,8 @@ button.link:hover { text-decoration: underline; }
 .pill.proposed, .pill.draft { background: var(--proposed-bg); color: var(--proposed); }
 .pill.superseded { background: var(--superseded-bg); color: var(--superseded); }
 .doc-facts { font-size: 12.5px; color: var(--muted); }
-.doc-actions { display: flex; gap: 14px; margin-top: 6px; }
+.doc-actions { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.doc-actions button { white-space: nowrap; }
 .textlink { background: none; border: 0; padding: 0; font-size: 13px; color: var(--accent); cursor: pointer; }
 .textlink.danger { color: var(--superseded); }
 .doc-details { margin-top: 10px; font-size: 13px; }
@@ -258,3 +259,7 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 .conflict-table tr.applies td { background: var(--approved-bg); }
 .superseded-note { color: var(--superseded); }
 .job-finished { list-style: none; padding: 2px 0; }
+
+.register-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.readonly .edit-only, .readonly #reindex-all { display: none; }
+.edit-only { display: contents; }

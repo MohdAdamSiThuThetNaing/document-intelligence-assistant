@@ -64,9 +64,13 @@
 <div class="shell">
   <aside class="register" aria-label="Document register">
     <div class="register-head">
-      <h2>Document register</h2>
-      <p>Ranked by authority: approved documents first, then the most recent.</p>
+      <div class="register-title">
+        <h2>Document register</h2>
+        <button type="button" id="reindex-all" class="textlink" hidden>Reindex all</button>
+      </div>
+      <p>Ranked by authority: superseded versions last, then approved documents, then the most recent.</p>
     </div>
+    <input type="file" id="replace-input" accept=".pdf,.docx,.xlsx,.csv" hidden>
 
     <label class="dropzone" id="dropzone" for="file-input">
       <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.csv" multiple>

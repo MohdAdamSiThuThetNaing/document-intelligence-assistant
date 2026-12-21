@@ -222,6 +222,19 @@ flowchart LR
 - **Information gaps:** items a document says are open (with the quote) and important items no
   document states.
 
+### 3.1c Replace, delete and reindex
+
+The original file of every upload is kept (`document_files`), so a document can be processed
+again without uploading it.
+
+| Action | What happens |
+|---|---|
+| **Replace** | Upload a new version of a document. It is processed as a new document and linked as *supersedes* the old one (a user link the analysis never removes). The old version stays in the register as superseded history, ranked last, so answers use the new version and can still explain what changed. An identical file is refused. |
+| **Reindex** | Rebuild a document's text, facts, passages and embeddings from its stored file, e.g. after an OCR or model improvement. The document keeps its id and links. Everything is replaced in one transaction, so the old index stays usable until the new one is ready, and a cancelled reindex changes nothing. |
+| **Reindex all** | Queue a reindex job for every document, then one analysis after them. Documents uploaded before original files were kept are listed as skipped. |
+| **Remove** | Delete the document with its passages, facts, links and stored file, then re-run the analysis. |
+| **Original** | Download the stored original file. |
+
 ### 3.2 Question answering
 
 ```mermaid
@@ -517,7 +530,7 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-67 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+74 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
@@ -531,6 +544,9 @@ headings and paragraphs from word boxes and a generated scanned table. A depende
 that every package the app imports is listed in `requirements.txt`. Analysis tests check that
 supersession changes the ranking, that relationships, conflict values and gaps with invented quotes
 are dropped, that removing a document re-runs the analysis, and that analyses are workspace-isolated.
+Lifecycle tests cover original-file download, in-place reindex, reindex-all with skipped documents,
+a cancelled reindex leaving the old index intact, replacement with superseded history, delete, and
+role and workspace checks on every action.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -607,7 +623,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (67 tests)
+tests/                 pytest suite (74 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -631,6 +647,10 @@ also need `X-Workspace-Id`.
 | GET    | `/api/documents`                           | Document register (authority order)          |
 | GET    | `/api/documents/{id}`                      | Summary, key facts and chunks of a document  |
 | DELETE | `/api/documents/{id}`                      | Remove a document and its passages           |
+| POST   | `/api/documents?replaces={id}`             | Upload a new version (`202` job)             |
+| POST   | `/api/documents/{id}/reindex`              | Reindex one document from its stored file    |
+| POST   | `/api/documents/reindex`                   | Reindex all documents                        |
+| GET    | `/api/documents/{id}/file`                 | Download the original file                   |
 | POST   | `/api/ask`                                 | `{"question": "..."}` → grounded answer      |
 | POST   | `/api/reports`                             | `{"request": "optional focus"}` → `202` report job |
 | POST   | `/api/reports/{id}/messages`               | `{"instruction": "..."}` → revised report    |

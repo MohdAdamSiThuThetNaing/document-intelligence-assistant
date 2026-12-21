@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id                uuid PRIMARY KEY,
     workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
-    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze')),
+    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex')),
     label             text NOT NULL,
     status            text NOT NULL DEFAULT 'queued'
                       CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
@@ -186,5 +186,16 @@ CREATE TABLE IF NOT EXISTS workspace_analysis (
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
+
+-- ---------------------------------------------------------------------------
+-- Original files (needed to reindex, replace and download) and manual version links.
+CREATE TABLE IF NOT EXISTS document_files (
+    document_id  uuid PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    data         bytea NOT NULL,
+    size         integer NOT NULL
+);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_at timestamptz;
+-- 'analysis' links are rebuilt on every analysis run; 'user' links (a replacement upload) are kept.
+ALTER TABLE document_relations ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'analysis';
 ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
-ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze'));
+ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex'));
