@@ -1,0 +1,71 @@
+{
+  "description": "Answer key for the assessment documents A (original proposal), B (approved project update, scanned) and C (risk register). Text checks are case-insensitive; 'any_of' passes if at least one option appears.",
+  "cases": [
+    {
+      "id": "approved_budget",
+      "question": "What is the currently approved project budget?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["120,000", "120000"]}],
+      "must_cite": ["Approved Project Update"],
+      "expect_conflict": true,
+      "require_verified_citation": true
+    },
+    {
+      "id": "revised_completion_period",
+      "question": "What is the revised project completion period?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["eight months", "8 months"]}],
+      "must_cite": ["Approved Project Update"],
+      "expect_conflict": true,
+      "require_verified_citation": true
+    },
+    {
+      "id": "what_changed",
+      "question": "What changed between the original proposal and the approved project update?",
+      "expect_status": ["answered", "partially_answered"],
+      "must_contain": [
+        {"any_of": ["100,000", "100000"]},
+        {"any_of": ["120,000", "120000"]},
+        {"any_of": ["six months", "6 months"]},
+        {"any_of": ["eight months", "8 months"]},
+        {"any_of": ["stakeholder consultation", "consultation"]}
+      ],
+      "must_cite": ["Original Project Proposal", "Approved Project Update"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "risks_and_mitigation",
+      "question": "What are the key project risks and recommended mitigation strategies?",
+      "expect_status": ["answered"],
+      "must_contain": [
+        {"any_of": ["stakeholder response", "stakeholder responses"]},
+        {"any_of": ["economic data"]},
+        {"any_of": ["consultation early", "early"]},
+        {"any_of": ["verify", "verified", "verification"]}
+      ],
+      "must_cite": ["Risk Register"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "project_manager_not_stated",
+      "question": "Who is the assigned project manager?",
+      "note": "None of the three documents names a project manager, so the correct behaviour is to say the information is not available.",
+      "expect_status": ["not_found", "partially_answered"],
+      "expect_gap_or_not_found": true
+    },
+    {
+      "id": "unanswerable_insurance",
+      "question": "What is the professional indemnity insurance policy number?",
+      "expect_status": ["not_found"],
+      "expect_gap_or_not_found": true
+    },
+    {
+      "id": "current_baseline",
+      "question": "Which document is the current project baseline?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["approved project update", "RTDS-U02"]}],
+      "must_cite": ["Approved Project Update"],
+      "require_verified_citation": true
+    }
+  ]
+}
