@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 8 * 60
     allow_registration: bool = True
 
+    # Background jobs. The worker runs inside the web server unless WORKER_ENABLED=false
+    # (then run `python -m app.worker` separately, or tests call jobs.run_pending()).
+    worker_enabled: bool = True
+    worker_poll_seconds: float = 1.0
+    job_max_attempts: int = 3
+    job_retry_base_seconds: float = 5.0
+    # A running job whose worker has not reported for this long is treated as interrupted.
+    job_stale_seconds: int = 90
+
 
 @lru_cache
 def get_settings() -> Settings:

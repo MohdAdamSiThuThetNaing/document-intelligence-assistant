@@ -108,19 +108,26 @@ def ask(base_url: str, question: str) -> dict:
     return _request(f"{base_url}/api/ask", body, {"Content-Type": "application/json"})
 
 
-def upload(base_url: str, path: Path) -> str:
+def upload(base_url: str, path: Path, timeout: float = 600) -> str:
+    """Upload a file, then wait for its background processing job to finish."""
     boundary = uuid.uuid4().hex
     body = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{path.name}\"\r\n"
         "Content-Type: application/octet-stream\r\n\r\n"
     ).encode() + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
     try:
-        _request(f"{base_url}/api/documents", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        return "uploaded"
+        job = _request(f"{base_url}/api/documents", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"})
     except urllib.error.HTTPError as exc:
         if exc.code == 409:
             return "already uploaded"
         raise
+    deadline = time.monotonic() + timeout
+    while job["status"] in ("queued", "running"):
+        if time.monotonic() > deadline:
+            return f"still {job['status']} after {timeout:g} s"
+        time.sleep(2)
+        job = _request(f"{base_url}/api/jobs/{job['id']}")
+    return "uploaded" if job["status"] == "succeeded" else f"{job['status']}: {job.get('error')}"
 
 
 def run(base_url: str, cases_path: Path, delay: float) -> dict:

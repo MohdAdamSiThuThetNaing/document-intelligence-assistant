@@ -2,7 +2,7 @@
 
 from app.auth import hash_password, verify_password
 from app.ingestion.validation import UploadRejected, safe_filename, validate_upload
-from tests.conftest import SAMPLES, signup
+from tests.conftest import SAMPLES, make_report, signup, upload
 
 import pytest
 
@@ -48,7 +48,7 @@ def test_workspaces_are_isolated(client, auth, uploaded):
 
 
 def test_reports_are_isolated(client, auth, uploaded):
-    report = client.post("/api/reports", json={}, headers=auth).json()
+    report = make_report(client, auth)
     other = signup(client, "intruder@example.com")
     assert client.get(f"/api/reports/{report['id']}", headers=other).status_code == 404
     assert client.get(f"/api/reports/{report['id']}/export?format=docx", headers=other).status_code == 404
@@ -73,7 +73,7 @@ def test_roles_limit_what_members_can_do(client, auth, uploaded):
 def test_same_file_can_live_in_two_workspaces(client, auth):
     other = signup(client, "second@example.com")
     for headers in (auth, other):
-        assert client.post("/api/documents", files={"file": (PDF.name, PDF.read_bytes())}, headers=headers).status_code == 201
+        assert upload(client, headers, PDF)
 
 
 @pytest.mark.parametrize(

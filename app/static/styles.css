@@ -57,6 +57,31 @@ button, input, textarea { font: inherit; color: inherit; }
 .auth-form input { padding: 10px 12px; border: 1px solid #c3ccd8; border-radius: 6px; font-size: 15px; }
 .auth-form .primary { margin-top: 4px; }
 
+/* Background jobs */
+.activity { margin: 4px 0 18px; }
+.activity h3 { font-size: 14px; margin: 0 0 8px; }
+.job-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.job { border: 1px solid var(--rule-soft); border-left: 3px solid #9aa7bb; border-radius: 4px; padding: 8px 10px; font-size: 13px; background: var(--surface); }
+.job-running, .job-queued { border-left-color: var(--accent); }
+.job-succeeded { border-left-color: #2f7d4f; }
+.job-failed { border-left-color: #b3261e; }
+.job-cancelled { border-left-color: #8a6d1d; }
+.job-head { display: flex; justify-content: space-between; gap: 8px; }
+.job-label { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-state { color: var(--muted); white-space: nowrap; }
+.job-failed .job-state { color: #b3261e; }
+.bar { height: 4px; background: var(--rule-soft); border-radius: 2px; margin: 6px 0 4px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); transition: width .4s ease; }
+.job-detail { color: var(--ink-2); margin-top: 2px; }
+.job-actions { display: flex; gap: 12px; margin-top: 4px; }
+.job-log { list-style: none; padding: 6px 0 0; margin: 6px 0 0; border-top: 1px dashed var(--rule-soft); font-size: 12px; color: var(--ink-2); max-height: 160px; overflow: auto; }
+.job-log time { color: var(--muted); margin-right: 4px; font-variant-numeric: tabular-nums; }
+.log-warning { color: #8a6d1d; }
+.log-error { color: #b3261e; }
+button.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; font-size: 13px; }
+button.link:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) { .bar span { transition: none; } }
+
 /* Members */
 .members { margin-top: 22px; border-top: 1px solid var(--rule-soft); padding-top: 14px; font-size: 13px; }
 .members summary { cursor: pointer; font-weight: 600; font-size: 14px; }

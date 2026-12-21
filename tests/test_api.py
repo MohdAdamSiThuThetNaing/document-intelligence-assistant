@@ -1,5 +1,5 @@
 from app.rag.retrieve import document_register
-from tests.conftest import SAMPLES
+from tests.conftest import SAMPLES, make_report
 
 
 def test_upload_stores_documents_chunks_and_verified_facts(client, auth, uploaded):
@@ -58,7 +58,7 @@ def test_ask_with_no_documents(client, auth):
 
 
 def test_report_generate_revise_and_export(client, auth, uploaded):
-    report = client.post("/api/reports", json={"request": "for the steering committee"}, headers=auth).json()
+    report = make_report(client, auth, "for the steering committee")
     assert report["version"] == 1
     md = report["markdown"]
     for heading in ("Executive summary", "Key findings", "Risks", "Information gaps", "Recommendations", "Source references"):

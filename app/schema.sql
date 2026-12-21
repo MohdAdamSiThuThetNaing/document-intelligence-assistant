@@ -112,3 +112,43 @@ CREATE UNIQUE INDEX IF NOT EXISTS documents_workspace_hash ON documents (workspa
 CREATE INDEX IF NOT EXISTS chunks_workspace_id ON chunks (workspace_id);
 CREATE INDEX IF NOT EXISTS facts_workspace_id ON facts (workspace_id);
 CREATE INDEX IF NOT EXISTS reports_workspace_id ON reports (workspace_id);
+
+-- ---------------------------------------------------------------------------
+-- Background jobs: uploads and reports run here so the API answers at once and
+-- work survives a crash or restart. The uploaded file is kept in `input` until the
+-- job succeeds, so a failed or interrupted job can be retried.
+CREATE TABLE IF NOT EXISTS jobs (
+    id                uuid PRIMARY KEY,
+    workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
+    kind              text NOT NULL CHECK (kind IN ('ingest', 'report')),
+    label             text NOT NULL,
+    status            text NOT NULL DEFAULT 'queued'
+                      CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    progress          integer NOT NULL DEFAULT 0,
+    stage             text,
+    payload           jsonb NOT NULL DEFAULT '{}'::jsonb,
+    input             bytea,
+    result            jsonb,
+    error             text,
+    attempts          integer NOT NULL DEFAULT 0,
+    max_attempts      integer NOT NULL DEFAULT 3,
+    cancel_requested  boolean NOT NULL DEFAULT false,
+    run_after         timestamptz NOT NULL DEFAULT now(),
+    worker            text,
+    heartbeat_at      timestamptz,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    started_at        timestamptz,
+    finished_at       timestamptz
+);
+CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (status, run_after);
+CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs (workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS job_events (
+    id          bigserial PRIMARY KEY,
+    job_id      uuid NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    level       text NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'warning', 'error')),
+    message     text NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS job_events_job ON job_events (job_id, id);

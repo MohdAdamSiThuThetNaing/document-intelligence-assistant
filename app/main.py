@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
-from datetime import date
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
@@ -12,14 +13,12 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import reports
+from app import jobs, reports
 from app.auth import (
     Context, authenticate, create_token, create_user, current_user, require_role, workspaces_for,
 )
 from app.config import get_settings
 from app.db import close_pool, connection, init_schema
-from app.ingestion.extract import ExtractionError
-from app.ingestion.pipeline import DuplicateDocument, ingest
 from app.ingestion.validation import UploadRejected, validate_upload
 from app.llm import LLMError
 from app.rag.answer import answer_question
@@ -32,7 +31,10 @@ STATIC = Path(__file__).parent / "static"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_schema()
+    if get_settings().worker_enabled:
+        jobs.start_worker()
     yield
+    jobs.stop_worker()
     close_pool()
 
 
@@ -165,19 +167,27 @@ def add_member(body: MemberRequest, ctx: Context = Owner):
 # --------------------------------------------------------------------------- documents
 
 
-@app.post("/api/documents", status_code=201)
+@app.post("/api/documents", status_code=202)
 async def upload_document(file: UploadFile = File(...), ctx: Context = Editor):
+    """Validate the file now, then process it in the background. Returns the job to poll."""
     data = await file.read()
     try:
-        filename, _file_type = validate_upload(file.filename or "upload", data)
-        document_id = ingest(filename, data, ctx.workspace_id, ctx.user_id)
+        filename, file_type = validate_upload(file.filename or "upload", data)
     except UploadRejected as exc:
         raise HTTPException(exc.status, str(exc)) from None
-    except DuplicateDocument as dup:
-        raise HTTPException(409, f"This file is already in the workspace (document {dup.document_id}).") from None
-    except ExtractionError as exc:
-        raise HTTPException(422, str(exc)) from None
-    return get_document(document_id, ctx)
+    file_hash = hashlib.sha256(data).hexdigest()
+    with connection() as conn:
+        existing = conn.execute(
+            "SELECT id FROM documents WHERE workspace_id = %s AND file_hash = %s", (ctx.workspace_id, file_hash)
+        ).fetchone()
+    if existing:
+        raise HTTPException(409, f"This file is already in the workspace (document {existing['id']}).")
+    if jobs.active_ingest_with_hash(ctx.workspace_id, file_hash):
+        raise HTTPException(409, "This file is already being processed.")
+    return jobs.enqueue(
+        "ingest", ctx.workspace_id, ctx.user_id, f"Process {filename}",
+        {"filename": filename, "file_type": file_type, "file_hash": file_hash, "size": len(data)}, data,
+    )
 
 
 @app.get("/api/documents")
@@ -241,12 +251,18 @@ def ask(body: AskRequest, ctx: Context = Viewer):
 # --------------------------------------------------------------------------- reports
 
 
-@app.post("/api/reports", status_code=201)
+@app.post("/api/reports", status_code=202)
 def create_report(body: ReportRequest, ctx: Context = Editor):
-    try:
-        return reports.generate_report(ctx.workspace_id, ctx.user_id, body.request)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
+    """Generate a report in the background. Returns the job to poll."""
+    with connection() as conn:
+        has_documents = conn.execute(
+            "SELECT 1 FROM documents WHERE workspace_id = %s LIMIT 1", (ctx.workspace_id,)
+        ).fetchone()
+    if not has_documents:
+        raise HTTPException(400, "Upload at least one document before generating a report.")
+    request = (body.request or "").strip() or None
+    label = f"Report: {request}" if request else "Report"
+    return jobs.enqueue("report", ctx.workspace_id, ctx.user_id, label[:120], {"request": request})
 
 
 @app.get("/api/reports")
@@ -286,3 +302,39 @@ def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
         media_type="text/markdown",
         headers={"Content-Disposition": 'attachment; filename="report.md"'},
     )
+
+
+# --------------------------------------------------------------------------- background jobs
+
+
+@app.get("/api/jobs")
+def list_jobs(ctx: Context = Viewer):
+    return jobs.list_jobs(ctx.workspace_id)
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str, ctx: Context = Viewer):
+    job = jobs.get_job(job_id, ctx.workspace_id)
+    if job is None:
+        raise HTTPException(404, "Job not found.")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, ctx: Context = Editor):
+    try:
+        return jobs.request_cancel(job_id, ctx.workspace_id)
+    except KeyError:
+        raise HTTPException(404, "Job not found.") from None
+    except jobs.JobStateError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str, ctx: Context = Editor):
+    try:
+        return jobs.retry(job_id, ctx.workspace_id)
+    except KeyError:
+        raise HTTPException(404, "Job not found.") from None
+    except jobs.JobStateError as exc:
+        raise HTTPException(409, str(exc)) from None

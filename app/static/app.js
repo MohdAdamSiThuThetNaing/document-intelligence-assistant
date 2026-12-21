@@ -170,17 +170,91 @@ $("#documents").addEventListener("click", async (e) => {
 async function uploadFiles(files) {
   const status = $("#upload-status");
   status.classList.remove("error");
-  let done = 0;
+  status.textContent = "";
+  const problems = [];
   for (const file of files) {
-    status.textContent = `Reading ${file.name} (${done + 1} of ${files.length}): extracting text, OCR and indexing…`;
     const form = new FormData();
     form.append("file", file);
-    try { await api("/api/documents", { method: "POST", body: form }); done++; }
-    catch (err) { status.classList.add("error"); status.textContent = `${file.name}: ${err.message}`; await loadDocuments(); return; }
-    await loadDocuments();
+    try { await api("/api/documents", { method: "POST", body: form }); }
+    catch (err) { problems.push(`${file.name}: ${err.message}`); }
   }
-  status.textContent = `${done} document${done === 1 ? "" : "s"} added to the register.`;
+  if (problems.length) { status.classList.add("error"); status.textContent = problems.join(" "); }
+  refreshJobs();
 }
+
+// ---------------------------------------------------------------- background jobs
+
+let jobTimer = null;
+const seenFinished = new Set();
+const JOB_LABEL = { queued: "Waiting", running: "Running", succeeded: "Done", failed: "Failed", cancelled: "Cancelled" };
+
+function jobRow(j) {
+  const active = j.status === "queued" || j.status === "running";
+  const canEdit = currentRole() !== "viewer";
+  let detail = j.stage || "";
+  if (j.status === "queued" && j.attempts > 0 && j.error) detail = `Retrying after: ${j.error}`;
+  if (j.status === "failed") detail = j.error || "Failed";
+  if (j.status === "cancelled") detail = "Cancelled. Nothing was saved.";
+  if (j.status === "succeeded") detail = j.kind === "ingest" ? "Added to the document register." : "Report ready.";
+  const actions = !canEdit ? "" : active
+    ? `<button class="link" data-job-cancel="${j.id}">${j.cancel_requested ? "Cancelling…" : "Cancel"}</button>`
+    : (j.status === "failed" || j.status === "cancelled") ? `<button class="link" data-job-retry="${j.id}">Retry</button>` : "";
+  return `<li class="job job-${j.status}">
+    <div class="job-head"><span class="job-label">${esc(j.label)}</span><span class="job-state">${JOB_LABEL[j.status]}${j.status === "running" ? ` ${j.progress}%` : ""}</span></div>
+    ${active ? `<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${j.progress}"><span style="width:${j.progress}%"></span></div>` : ""}
+    <div class="job-detail">${esc(detail)}${j.attempts > 1 ? ` <span class="muted-inline">attempt ${j.attempts} of ${j.max_attempts}</span>` : ""}</div>
+    <div class="job-actions">${actions}<button class="link" data-job-log="${j.id}">Log</button></div>
+    <ol class="job-log" id="log-${j.id}" hidden></ol>
+  </li>`;
+}
+
+async function refreshJobs() {
+  clearTimeout(jobTimer);
+  if (!session.workspaceId) return;
+  let list;
+  try { list = await api("/api/jobs"); } catch (_) { return; }
+  // Show active jobs plus anything that finished in the last 10 minutes.
+  const recent = list.filter((j) => ["queued", "running"].includes(j.status) || Date.now() - new Date(j.finished_at || j.created_at) < 10 * 60 * 1000);
+  const open = new Set([...document.querySelectorAll(".job-log:not([hidden])")].map((el) => el.id));
+  $("#activity").hidden = recent.length === 0;
+  $("#jobs").innerHTML = recent.map(jobRow).join("");
+  open.forEach((id) => { const el = document.getElementById(id); if (el) showLog(id.slice(4), el); });
+
+  let docsChanged = false;
+  for (const j of list) {
+    if (j.status !== "succeeded" || seenFinished.has(j.id)) continue;
+    seenFinished.add(j.id);
+    if (j.kind === "ingest") docsChanged = true;
+    if (j.kind === "report" && j.id === pendingReportJob) {
+      pendingReportJob = null;
+      renderReport(await api(`/api/reports/${j.result.report_id}`));
+      $("#report-status").textContent = "";
+      busy($("#report-form button"), false);
+    }
+  }
+  const reportJob = list.find((j) => j.id === pendingReportJob);
+  if (reportJob) updateReportStatus(reportJob);
+  if (docsChanged) loadDocuments();
+  if (list.some((j) => j.status === "queued" || j.status === "running")) jobTimer = setTimeout(refreshJobs, 1200);
+}
+
+async function showLog(id, el) {
+  const job = await api(`/api/jobs/${id}`);
+  el.innerHTML = job.events.map((e) => `<li class="log-${e.level}"><time>${new Date(e.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time> ${esc(e.message)}</li>`).join("");
+  el.hidden = false;
+}
+
+$("#jobs").addEventListener("click", async (e) => {
+  const t = e.target;
+  try {
+    if (t.dataset.jobCancel) { await api(`/api/jobs/${t.dataset.jobCancel}/cancel`, { method: "POST" }); refreshJobs(); }
+    if (t.dataset.jobRetry) { await api(`/api/jobs/${t.dataset.jobRetry}/retry`, { method: "POST" }); refreshJobs(); }
+    if (t.dataset.jobLog) {
+      const el = document.getElementById(`log-${t.dataset.jobLog}`);
+      if (el.hidden) await showLog(t.dataset.jobLog, el); else el.hidden = true;
+    }
+  } catch (err) { $("#upload-status").classList.add("error"); $("#upload-status").textContent = err.message; }
+});
 
 $("#file-input").addEventListener("change", (e) => { const files = [...e.target.files]; e.target.value = ""; if (files.length) uploadFiles(files); });
 const zone = $("#dropzone");
@@ -279,15 +353,36 @@ function renderReport(r) {
   chat.scrollTop = chat.scrollHeight;
 }
 
+let pendingReportJob = null;
+
+function updateReportStatus(j) {
+  const status = $("#report-status");
+  if (j.status === "queued" || j.status === "running") {
+    status.classList.remove("error");
+    status.innerHTML = `<span class="loading">${esc(j.stage || "Waiting to start")}</span> <span class="muted-inline">${j.progress}%</span> <button class="link" data-job-cancel-report="${j.id}">Cancel</button>`;
+  } else if (j.status === "failed" || j.status === "cancelled") {
+    pendingReportJob = null;
+    status.classList.add("error");
+    status.textContent = j.status === "failed" ? `Report failed: ${j.error}` : "Report cancelled.";
+    busy($("#report-form button"), false);
+  }
+}
+
+$("#report-status").addEventListener("click", async (e) => {
+  if (e.target.dataset.jobCancelReport) { await api(`/api/jobs/${e.target.dataset.jobCancelReport}/cancel`, { method: "POST" }); refreshJobs(); }
+});
+
 async function generateReport() {
   const button = $("#report-form button");
   const status = $("#report-status");
   busy(button, true, "Generating…");
   status.classList.remove("error");
-  status.innerHTML = '<span class="loading">Gathering evidence for each section and drafting the report</span>';
-  try { renderReport(await jsonPost("/api/reports", { request: $("#report-request").value.trim() || null })); status.textContent = ""; }
-  catch (err) { status.classList.add("error"); status.textContent = err.message; }
-  busy(button, false);
+  try {
+    const job = await jsonPost("/api/reports", { request: $("#report-request").value.trim() || null });
+    pendingReportJob = job.id;
+    updateReportStatus(job);
+    refreshJobs();
+  } catch (err) { status.classList.add("error"); status.textContent = err.message; busy(button, false); }
 }
 
 $("#report-form").addEventListener("submit", (e) => { e.preventDefault(); generateReport(); });
@@ -374,12 +469,18 @@ function enterWorkspace() {
   $("#report").hidden = true;
   $("#report-empty").hidden = false;
   currentReport = null;
+  pendingReportJob = null;
+  busy($("#report-form button"), false);
+  $("#report-status").textContent = "";
   loadDocuments().catch((err) => { $("#documents").innerHTML = `<li class="register-empty">${esc(err.message)}</li>`; });
   loadMembers();
+  // Jobs that finished before this page opened should not trigger a reload.
+  api("/api/jobs").then((list) => { list.filter((j) => j.status === "succeeded").forEach((j) => seenFinished.add(j.id)); refreshJobs(); }).catch(() => {});
 }
 
 function signOut(message) {
   session.token = null; session.user = null; session.workspaces = []; session.workspaceId = null;
+  clearTimeout(jobTimer);
   store("token", null);
   $("#app").hidden = true;
   $("#auth").hidden = false;

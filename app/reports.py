@@ -118,9 +118,11 @@ def _prompt(sources: list[Source], extra: str, workspace_id: str) -> str:
     )
 
 
-def generate_report(workspace_id: str, user_id: str | None = None, request: str | None = None) -> dict:
+def generate_report(workspace_id: str, user_id: str | None = None, request: str | None = None,
+                    progress=lambda _percent, _stage: None) -> dict:
     request = (request or "").strip()
     queries = REPORT_QUERIES + ([request] if request else [])
+    progress(10, "Retrieving evidence from the documents")
     sources = build_sources(queries, workspace_id, top_k=6)
     if not sources:
         raise ValueError("Upload at least one document before generating a report.")
@@ -128,9 +130,12 @@ def generate_report(workspace_id: str, user_id: str | None = None, request: str 
     instruction = "Write a structured project report."
     if request:
         instruction += f" Focus requested by the user: {request}"
+    progress(30, "Writing the report")
     result = get_provider().generate_json("report", REPORT_SYSTEM, _prompt(sources, instruction, workspace_id), ReportModel)
+    progress(85, "Verifying citations against the sources")
     report = _verify(result, sources)
 
+    progress(95, "Saving the report")
     report_id = str(uuid.uuid4())
     with connection() as conn:
         conn.execute(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from datetime import date
 from typing import Literal
 
@@ -106,8 +107,19 @@ class DuplicateDocument(Exception):
         self.document_id = document_id
 
 
-def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = None) -> str:
+def _no_progress(_percent: int, _stage: str) -> None:
+    pass
+
+
+EMBED_BATCH = 32
+
+
+def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = None,
+           progress: Callable[[int, str], None] = _no_progress) -> str:
+    """Process one file and store it. `progress(percent, stage)` is called between steps and may
+    raise to stop the work (cancel); nothing is written until the final transaction."""
     settings = get_settings()
+    progress(5, "Checking for duplicates")
     file_hash = hashlib.sha256(data).hexdigest()
     with connection() as conn:
         row = conn.execute(
@@ -116,13 +128,18 @@ def ingest(filename: str, data: bytes, workspace_id: str, user_id: str | None = 
     if row:
         raise DuplicateDocument(str(row["id"]))
 
+    progress(10, "Reading the file (OCR for scanned pages)")
     doc = extract(filename, data)
+    progress(35, "Classifying the document and extracting key facts")
     profile = profile_document(doc, filename)
     chunks = chunk_blocks(doc.blocks, settings.chunk_size_chars, settings.chunk_overlap_chars)
-    vectors = get_provider().embed_documents(
-        [f"{embedding_header(profile, c.section)}\n\n{c.content}" for c in chunks]
-    )
+    texts = [f"{embedding_header(profile, c.section)}\n\n{c.content}" for c in chunks]
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        progress(55 + int(35 * start / max(1, len(texts))), f"Indexing passages ({len(texts)} in total)")
+        vectors.extend(get_provider().embed_documents(texts[start:start + EMBED_BATCH]))
 
+    progress(95, "Saving to the database")
     document_id = str(uuid.uuid4())
     with connection() as conn, conn.transaction():
         conn.execute(

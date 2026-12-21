@@ -282,6 +282,10 @@ Open http://localhost:8000. The database tables are created automatically on sta
 | `JWT_SECRET` | random per start | Signs login sessions. Set it so sessions survive a restart |
 | `JWT_EXPIRE_MINUTES` | `480` | How long a sign-in lasts |
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to stop new sign-ups |
+| `WORKER_ENABLED` | `true` | Run the job worker inside the web server. Set to `false` and run `python -m app.worker` to process jobs separately |
+| `JOB_MAX_ATTEMPTS` | `3` | Attempts before a job with temporary errors is marked failed |
+| `JOB_RETRY_BASE_SECONDS` | `5` | First retry delay; doubles on each attempt (5 s, 10 s, …) |
+| `JOB_STALE_SECONDS` | `90` | A running job with no heartbeat for this long is treated as interrupted |
 
 ---
 
@@ -301,12 +305,46 @@ Open http://localhost:8000. The database tables are created automatically on sta
   is still verified against the stored text.
 - **Secrets.** API keys and the JWT secret are read from `.env`, which is excluded from git.
 
+### Background jobs
+
+Uploads and reports run as background jobs, so the page answers at once and long work (OCR, model
+calls) survives a closed tab or a server restart.
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: upload / report request
+    queued --> running: worker claims it (FOR UPDATE SKIP LOCKED)
+    queued --> cancelled: cancel
+    running --> succeeded
+    running --> cancelled: cancel (stops at the next step, nothing saved)
+    running --> queued: temporary error, retried with backoff
+    running --> queued: no heartbeat (crash / restart), recovered
+    running --> failed: permanent error, or no attempts left
+    failed --> queued: retry
+    cancelled --> queued: retry
+```
+
+- **Queue in PostgreSQL** (`jobs`, `job_events`): no extra service such as Redis is needed. Workers
+  claim jobs with `FOR UPDATE SKIP LOCKED`, so several workers never take the same job.
+- **Progress and logs**: each step (reading/OCR, classification, indexing, saving) updates the job's
+  progress and writes a log line, shown live in the "Processing" panel.
+- **Cancel**: a waiting job stops at once; a running job stops at its next step. Ingestion writes
+  everything in one transaction at the end, so a cancelled job leaves no partial data.
+- **Retry**: temporary errors (model overloaded, network) are retried automatically with exponential
+  backoff; permanent errors (unreadable file) fail at once. Failed or cancelled jobs can be retried
+  from the UI. The uploaded file is kept until the job succeeds, so a retry needs no re-upload.
+- **Recovery**: a running job writes a heartbeat every few seconds. If the server stops, the job is
+  put back in the queue once its heartbeat is older than `JOB_STALE_SECONDS`.
+
 ---
 
 ## 6. Using the application
 
 **Sign in.** Create an account on the sign-in screen; a private workspace is created for you.
 Owners can add registered colleagues as viewers, editors or owners under "Workspace members".
+
+**Processing.** Uploads and reports appear in the "Processing" panel with a progress bar and the
+current step. Each job can be cancelled while it runs, retried if it failed, and its log opened.
 
 **Left panel, document register.** Add the three documents. Each card shows its authority rank
 (D1 = highest), approval status, type, date, whether OCR was used, and the number of indexed
@@ -408,10 +446,13 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-24 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+48 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
+Security tests cover sign-in, workspace isolation, roles and upload validation. Job tests cover
+progress and logs, cancelling waiting and running jobs, automatic retry, giving up after the last
+attempt, manual retry, and recovery of a job interrupted by a crash.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -435,8 +476,10 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
   not reliably extracted, and there is no per-page OCR confidence score.
 - The quote check tolerates OCR noise (≥85% word match); it can occasionally accept a near-quote or
   reject a correct but paraphrased quote. Both cases are flagged in the UI.
-- Processing is synchronous; large files block the request until extraction and embedding finish.
-- Single-user demo: no authentication or per-user access control.
+- By default the job worker runs inside the web server and handles one job at a time. For more
+  throughput run extra `python -m app.worker` processes. An interrupted job restarts from its first
+  step, after `JOB_STALE_SECONDS`.
+- Accounts use email and password only: no single sign-on, email verification or password reset yet.
 - Extracted facts sent to the model are limited to documents found by retrieval; large collections
   would need finer filtering.
 - The evaluation set is small (seven questions on three documents); it shows the behaviour on the
@@ -446,10 +489,10 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 
 1. **Larger evaluation set**: more questions and documents, retrieval recall@k and an LLM-judged
    faithfulness score, run automatically in CI.
-2. **Background ingestion queue** with job status for large files and batches.
+2. **Live progress stream** (Server-Sent Events) instead of polling, and job priorities.
 3. **Layout-aware OCR** (e.g. Azure Document Intelligence) for scanned tables, with confidence scores.
 4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
-5. **Authentication and row-level security** (Entra ID / SSO + PostgreSQL RLS).
+5. **Single sign-on and row-level security** (Entra ID + PostgreSQL RLS as a second layer behind the workspace checks).
 6. **Explicit version links** set by users (document X supersedes Y), not only inferred.
 7. **Original page viewer**: show the rendered PDF page next to each citation; stream answers as they are generated.
 8. **Local model option** (Ollama) for fully offline or sensitive deployments.
@@ -475,9 +518,11 @@ app/
     grounding.py       Citation verification
   reports.py           Report generation, revision, export
   auth.py              Accounts, password hashing, tokens, workspace roles
+  jobs.py              Background job queue: progress, cancel, retry, recovery, logs
+  worker.py            Run the job worker as its own process (`python -m app.worker`)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (36 tests)
+tests/                 pytest suite (48 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -497,14 +542,18 @@ also need `X-Workspace-Id`.
 | GET | `/api/me` | Current user and their workspaces |
 | POST | `/api/workspaces` | Create a workspace |
 | GET/POST | `/api/workspaces/members` | List members / add one (owner only) |
-| POST   | `/api/documents`                           | Upload and process a file                    |
+| POST   | `/api/documents`                           | Upload a file → `202` processing job         |
 | GET    | `/api/documents`                           | Document register (authority order)          |
 | GET    | `/api/documents/{id}`                      | Summary, key facts and chunks of a document  |
 | DELETE | `/api/documents/{id}`                      | Remove a document and its passages           |
 | POST   | `/api/ask`                                 | `{"question": "..."}` → grounded answer      |
-| POST   | `/api/reports`                             | `{"request": "optional focus"}` → new report |
+| POST   | `/api/reports`                             | `{"request": "optional focus"}` → `202` report job |
 | POST   | `/api/reports/{id}/messages`               | `{"instruction": "..."}` → revised report    |
 | GET    | `/api/reports/{id}/export?format=docx\|md` | Download the report                          |
+| GET    | `/api/jobs`                                | Recent jobs in the workspace                 |
+| GET    | `/api/jobs/{id}`                           | Job status, progress, result and log         |
+| POST   | `/api/jobs/{id}/cancel`                    | Cancel a waiting or running job              |
+| POST   | `/api/jobs/{id}/retry`                     | Retry a failed or cancelled job              |
 
 ---
 

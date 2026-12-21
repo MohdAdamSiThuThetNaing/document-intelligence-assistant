@@ -19,10 +19,13 @@ os.environ["DATABASE_URL"] = os.environ.get(
 )
 os.environ["LLM_PROVIDER"] = "fake"
 os.environ["MIN_SIMILARITY"] = "0.05"
+# Tests run queued jobs themselves with jobs.run_pending(), so no background thread.
+os.environ["WORKER_ENABLED"] = "false"
+os.environ["JOB_RETRY_BASE_SECONDS"] = "0"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import db  # noqa: E402
+from app import db, jobs  # noqa: E402
 from app.llm import FakeProvider, set_provider  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -109,7 +112,7 @@ def client():
 @pytest.fixture(autouse=True)
 def clean_db(client):
     with db.connection() as conn:
-        conn.execute("TRUNCATE users, workspaces, documents, reports CASCADE")
+        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs CASCADE")
     client.provider.calls.clear()
     yield
 
@@ -122,6 +125,26 @@ def signup(client, email: str, password: str = "correct-horse-1") -> dict:
     return {"Authorization": f"Bearer {body['token']}", "X-Workspace-Id": body["workspaces"][0]["id"]}
 
 
+def finish(client, headers: dict, response) -> dict:
+    """A 202 job response: run the queue and return the finished job."""
+    assert response.status_code == 202, response.text
+    jobs.run_pending()
+    return client.get(f"/api/jobs/{response.json()['id']}", headers=headers).json()
+
+
+def upload(client, headers: dict, path) -> str:
+    response = client.post("/api/documents", files={"file": (path.name, path.read_bytes())}, headers=headers)
+    job = finish(client, headers, response)
+    assert job["status"] == "succeeded", job
+    return job["result"]["document_id"]
+
+
+def make_report(client, headers: dict, request: str | None = None) -> dict:
+    job = finish(client, headers, client.post("/api/reports", json={"request": request}, headers=headers))
+    assert job["status"] == "succeeded", job
+    return client.get(f"/api/reports/{job['result']['report_id']}", headers=headers).json()
+
+
 @pytest.fixture
 def auth(client):
     return signup(client, "owner@example.com")
@@ -129,9 +152,4 @@ def auth(client):
 
 @pytest.fixture
 def uploaded(client, auth):
-    ids = {}
-    for path in sorted(SAMPLES.iterdir()):
-        response = client.post("/api/documents", files={"file": (path.name, path.read_bytes())}, headers=auth)
-        assert response.status_code == 201, response.text
-        ids[path.name[:10]] = response.json()["id"]
-    return ids
+    return {path.name[:10]: upload(client, auth, path) for path in sorted(SAMPLES.iterdir())}
