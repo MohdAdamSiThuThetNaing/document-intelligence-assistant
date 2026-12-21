@@ -133,20 +133,30 @@ def structure(flow: dict) -> list[Dimension]:
 
 
 def choose_codes(dims: list[Dimension], places: list[str], terms: list[str]) -> tuple[str, dict, str | None]:
-    """Build a data key. Geography: codes whose label matches a place. Other dimensions: the
-    total/all code if there is one, codes matching the search terms, otherwise all codes."""
+    """Build a data key. Geography: the dimension whose code labels match a place (a dimension
+    named like geography but without such codes, e.g. REGION_TYPE, is treated as an ordinary
+    one). Frequency: annual, else quarterly. Others: the total/all code if there is one, codes
+    matching the search terms, otherwise all codes (empty key part)."""
     wanted = set().union(*(_words(t) for t in terms)) if terms else set()
-    parts, chosen, problem = [], {}, None
+    place_matches = {}
+    if places:
+        for dim in dims:
+            if dim.is_geography:
+                picked = [c for c in dim.codes if any(p.lower() in c["name"].lower() for p in places)]
+                if picked:
+                    place_matches[dim.id] = picked
+    problem = None
+    if places and not place_matches and any(d.is_geography for d in dims):
+        problem = f"No region code matches {', '.join(places)}."
+    parts, chosen = [], {}
     for dim in dims:
         codes = dim.codes
-        if dim.is_geography and places:
-            picked = [c for c in codes if any(p.lower() in c["name"].lower() for p in places)]
-            if not picked:
-                problem = f"No {dim.id} code matches {', '.join(places)}."
+        if dim.id in place_matches:
+            picked = place_matches[dim.id]
         elif len(codes) == 1:
             picked = codes
-        elif dim.id.upper() == "FREQ":
-            picked = [c for c in codes if c["id"] == "A"] or [c for c in codes if c["id"] == "Q"][:1]
+        elif "FREQ" in f"{dim.id} {dim.codelist or ''}".upper():
+            picked = [c for c in codes if c["id"] == "A"] or [c for c in codes if c["id"] == "Q"]
         else:
             totals = [c for c in codes if c["name"].lower() in TOTAL_WORDS or c["name"].lower().startswith(TOTAL_WORDS)]
             matching = [c for c in codes if wanted & _words(c["name"])]

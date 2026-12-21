@@ -43,11 +43,12 @@ STRUCTURE = f"""<?xml version="1.0" encoding="utf-8"?>
 {codelist("CL_AGE", [("TOT", "All ages"), ("A04", "0 - 4"), ("A59", "5 - 9")])}
 {codelist("CL_LGA_2025", [("AUS", "Australia"), ("10050", "Albury"), ("36910", "Toowoomba")])}
 {codelist("CL_FREQ", [("A", "Annual"), ("Q", "Quarterly")])}
+{codelist("CL_REGION_TYPE", [("LGA2025", "Local Government Areas (2025)"), ("STE", "States and Territories")])}
 </structure:Codelists><structure:DataStructures><structure:DataStructure id="ABS_ANNUAL_ERP_LGA2025" agencyID="ABS" version="1.0.0">
 <structure:DataStructureComponents><structure:DimensionList id="DimensionDescriptor">
 {dimension("MEASURE", 1, "CL_ERP")}{dimension("SEX", 2, "CL_SEX")}{dimension("AGE", 3, "CL_AGE")}
-{dimension("ASGS_2021", 4, "CL_LGA_2025")}{dimension("FREQ", 5, "CL_FREQ")}
-<structure:TimeDimension id="TIME_PERIOD" position="6" /></structure:DimensionList>
+{dimension("ASGS_2021", 4, "CL_LGA_2025")}{dimension("REGION_TYPE", 5, "CL_REGION_TYPE")}{dimension("FREQUENCY", 6, "CL_FREQ")}
+<structure:TimeDimension id="TIME_PERIOD" position="7" /></structure:DimensionList>
 <structure:AttributeList id="AttributeDescriptor"><structure:Attribute id="UNIT_MEASURE"><structure:AttributeRelationship>
 <structure:Dimension><Ref id="MEASURE" /></structure:Dimension></structure:AttributeRelationship></structure:Attribute></structure:AttributeList>
 </structure:DataStructureComponents>
@@ -99,16 +100,16 @@ def test_abs_parsing_and_key_building(fake_web):
     flows = abs_api.search_dataflows(["estimated resident population", "LGA"])
     assert flows[0]["id"] == "ABS_ANNUAL_ERP_LGA2025"  # newest edition first
     dims = abs_api.structure(flows[0])
-    assert [d.id for d in dims] == ["MEASURE", "SEX", "AGE", "ASGS_2021", "FREQ"]
+    assert [d.id for d in dims] == ["MEASURE", "SEX", "AGE", "ASGS_2021", "REGION_TYPE", "FREQUENCY"]
     assert dims[3].is_geography and dims[3].codelist == "CL_LGA_2025"
     key, chosen, problem = abs_api.choose_codes(dims, ["Toowoomba"], ["population"])
-    assert key == "ERP.3.TOT.36910.A" and problem is None
+    assert key == "ERP.3.TOT.36910..A" and problem is None  # REGION_TYPE: empty part = any type
     assert chosen["SEX"][0]["name"] == "Persons" and chosen["AGE"][0]["name"] == "All ages"
     _, _, missing = abs_api.choose_codes(dims, ["Atlantis"], [])
     assert "Atlantis" in missing
 
     url, series = abs_api.data(flows[0], key)
-    assert "ABS,ABS_ANNUAL_ERP_LGA2025,1.0.0/ERP.3.TOT.36910.A" in url and "format=jsondata" in url
+    assert "ABS,ABS_ANNUAL_ERP_LGA2025,1.0.0/ERP.3.TOT.36910..A" in url and "format=jsondata" in url
     assert series[0]["labels"]["Region"] == "Toowoomba"
     assert series[0]["points"] == [("2021", 170000), ("2022", 172000), ("2023", 174000), ("2024", 176500)]
 
