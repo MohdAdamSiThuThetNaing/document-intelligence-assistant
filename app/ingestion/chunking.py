@@ -21,6 +21,7 @@ class Chunk:
     page_start: int | None
     page_end: int | None
     section: str | None
+    cell_range: str | None = None  # spreadsheet range or CSV rows covered by the chunk
 
 
 def _tail(text: str, size: int) -> str:
@@ -50,13 +51,16 @@ def _split_long(text: str, size: int) -> list[str]:
 
 
 def chunk_blocks(blocks: list[Block], size: int = 1200, overlap: int = 200) -> list[Chunk]:
+    from app.ingestion.tabular import merge_refs
+
     chunks: list[Chunk] = []
     buf: list[str] = []
     pages: list[int] = []
+    refs: list[str] = []
     section: str | None = None
 
     def flush() -> None:
-        nonlocal buf, pages
+        nonlocal buf, pages, refs
         text = "\n".join(buf).strip()
         if text:
             chunks.append(
@@ -66,9 +70,10 @@ def chunk_blocks(blocks: list[Block], size: int = 1200, overlap: int = 200) -> l
                     page_start=min(pages) if pages else None,
                     page_end=max(pages) if pages else None,
                     section=section,
+                    cell_range=merge_refs(refs),
                 )
             )
-        buf, pages = [], []
+        buf, pages, refs = [], [], []
 
     for block in blocks:
         if block.kind == "heading":
@@ -97,5 +102,7 @@ def chunk_blocks(blocks: list[Block], size: int = 1200, overlap: int = 200) -> l
             buf.append(piece)
             if block.page:
                 pages.append(block.page)
+            if block.ref:
+                refs.append(block.ref)
     flush()
     return chunks

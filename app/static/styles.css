@@ -234,3 +234,6 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+.quality-notes { margin-top: 10px; padding: 8px 10px; border-left: 3px solid #8a6d1d; background: #fbf7ec; font-size: 13px; }
+.quality-notes ul { margin: 4px 0 0; padding-left: 18px; }

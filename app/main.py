@@ -196,6 +196,7 @@ def list_documents(ctx: Context = Viewer):
         docs = conn.execute(
             """SELECT d.id, d.filename, d.file_type, d.title, d.doc_role, d.status, d.version_label,
                       d.document_date, d.page_count, d.ocr_pages, d.extraction_method, d.created_at,
+                      d.data_summary, d.quality_notes,
                       (SELECT count(*) FROM chunks c WHERE c.document_id = d.id) AS chunk_count,
                       (SELECT count(*) FROM facts f WHERE f.document_id = d.id) AS fact_count
                FROM documents d WHERE d.workspace_id = %s""",
@@ -217,15 +218,16 @@ def get_document(document_id: str, ctx: Context = Viewer):
         if doc is None:
             raise HTTPException(404, "Document not found.")
         doc["facts"] = conn.execute(
-            "SELECT field, value, quote, page, section FROM facts WHERE document_id = %s ORDER BY id",
+            "SELECT field, value, quote, page, section, cell_range FROM facts WHERE document_id = %s ORDER BY id",
             (document_id,),
         ).fetchall()
         doc["chunks"] = conn.execute(
-            "SELECT chunk_index, page_start, page_end, section, content FROM chunks "
+            "SELECT chunk_index, page_start, page_end, section, cell_range, content FROM chunks "
             "WHERE document_id = %s ORDER BY chunk_index",
             (document_id,),
         ).fetchall()
     doc.pop("file_hash", None)
+    doc.pop("structured", None)  # parsed cells: used by calculations, too large for this view
     return doc
 
 

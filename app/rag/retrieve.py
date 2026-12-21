@@ -42,6 +42,7 @@ class Source:
     section: str | None
     text: str
     similarity: float | None = None
+    cell_range: str | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -52,7 +53,10 @@ class Source:
             loc = f"p. {self.page_start}"
         else:
             loc = ""
-        if self.section:
+        if self.cell_range:
+            cells = self.cell_range if "!" in self.cell_range else f"{self.cell_range} of the data table"
+            loc = f"{loc}, {cells}" if loc else cells
+        elif self.section:
             loc = f"{loc}, section '{self.section}'" if loc else f"section '{self.section}'"
         return loc or "location not available"
 
@@ -69,6 +73,7 @@ class Source:
             "page_start": self.page_start,
             "page_end": self.page_end,
             "section": self.section,
+            "cell_range": self.cell_range,
             "location": self.location,
             "text": self.text,
             "similarity": None if self.similarity is None else round(self.similarity, 3),
@@ -95,7 +100,7 @@ keyword AS (
     WHERE c.workspace_id = %(ws)s AND %(kw)s <> '' AND c.fts @@ query
     LIMIT %(n)s
 )
-SELECT c.id, c.document_id, c.page_start, c.page_end, c.section, c.content,
+SELECT c.id, c.document_id, c.page_start, c.page_end, c.section, c.cell_range, c.content,
        1 - (c.embedding <=> q.v) AS similarity,
        k.id IS NOT NULL AS keyword_hit,
        COALESCE(1.0 / (60 + s.rank), 0) + COALESCE(1.0 / (60 + k.rank), 0) AS score,
@@ -187,6 +192,7 @@ def build_sources(
             section=r["section"],
             text=r["content"],
             similarity=float(r["similarity"]),
+            cell_range=r["cell_range"],
         )
         for i, r in enumerate(rows, start=1)
     ]
@@ -195,7 +201,7 @@ def build_sources(
         doc_ids = list(dict.fromkeys(s.document_id for s in sources))
         with connection() as conn:
             facts = conn.execute(
-                "SELECT f.field, f.value, f.quote, f.page, f.section, f.document_id, "
+                "SELECT f.field, f.value, f.quote, f.page, f.section, f.cell_range, f.document_id, "
                 "d.title, d.filename, d.doc_role, d.status, d.document_date "
                 "FROM facts f JOIN documents d ON d.id = f.document_id "
                 "WHERE f.workspace_id = %s AND f.document_id = ANY(%s::uuid[]) ORDER BY d.title, f.id",
@@ -215,6 +221,7 @@ def build_sources(
                     page_start=f["page"],
                     page_end=f["page"],
                     section=f["section"],
+                    cell_range=f["cell_range"],
                     text=f"{f['field']}: {f['value']}. Quote: \"{f['quote']}\"",
                     extra={"field": f["field"], "value": f["value"], "quote": f["quote"]},
                 )

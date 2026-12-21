@@ -42,7 +42,7 @@ function busy(button, on, label) {
 }
 
 const STATUS_LABEL = { approved: "Approved", proposed: "Proposed", draft: "Draft", superseded: "Superseded", unknown: "Status not stated" };
-const ROLE_LABEL = { proposal: "Proposal", project_update: "Project update", risk_register: "Risk register", contract: "Contract", report: "Report", other: "Document" };
+const ROLE_LABEL = { proposal: "Proposal", project_update: "Project update", risk_register: "Risk register", contract: "Contract", report: "Report", financial_model: "Financial model", dataset: "Data table", other: "Document" };
 
 function formatDate(value) {
   if (!value) return "Date not stated";
@@ -118,7 +118,7 @@ async function loadDocuments() {
     return;
   }
   list.innerHTML = docs.map((d) => {
-    const ocr = d.ocr_pages.length ? `OCR, page${d.ocr_pages.length > 1 ? "s" : ""} ${d.ocr_pages.join(", ")}` : "Native text";
+    const ocr = d.data_summary ? esc(d.data_summary) : d.ocr_pages.length ? `OCR, page${d.ocr_pages.length > 1 ? "s" : ""} ${d.ocr_pages.join(", ")}` : "Native text";
     return `
     <li class="doc">
       <div class="doc-rank" title="Authority rank">D${d.rank}</div>
@@ -155,8 +155,9 @@ async function toggleDetails(button) {
     <p>${esc(d.summary)}</p>
     <table class="fact-table"><tbody>
       ${d.facts.map((f) => `<tr><th>${esc(f.field.replace(/_/g, " "))}</th>
-        <td>${esc(f.value)}<span class="q">${f.page ? `p. ${f.page} ` : ""}${esc(f.section || "")}</span></td></tr>`).join("") || '<tr><td colspan="2">No key facts found.</td></tr>'}
-    </tbody></table>`;
+        <td>${esc(f.value)}<span class="q">${f.cell_range ? `${esc(f.cell_range)} ` : f.page ? `p. ${f.page} ` : ""}${f.cell_range ? "" : esc(f.section || "")}</span></td></tr>`).join("") || '<tr><td colspan="2">No key facts found.</td></tr>'}
+    </tbody></table>
+    ${d.quality_notes && d.quality_notes.length ? `<div class="quality-notes"><strong>Data notes</strong><ul>${d.quality_notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}`;
 }
 
 $("#documents").addEventListener("click", async (e) => {

@@ -31,7 +31,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 
 | Requirement                             | Implementation                                                                                                                                                                                                             | Code                                                 |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| PDF and Word uploads                    | Upload by click or drag and drop; `.pdf` and `.docx` accepted, duplicates rejected by SHA-256 hash                                                                                                                         | `app/main.py`, `app/ingestion/pipeline.py`           |
+| PDF, Word, Excel and CSV uploads        | Upload by click or drag and drop; `.pdf`, `.docx`, `.xlsx` and `.csv` accepted, duplicates rejected by SHA-256 hash                                                                                                                         | `app/main.py`, `app/ingestion/pipeline.py`           |
 | Native text extraction                  | PyMuPDF reads the PDF text layer as layout blocks and detects tables; python-docx reads Word paragraphs, heading styles and tables in order                                                                                | `app/ingestion/extract.py`                           |
 | OCR for scanned documents               | Each PDF page is checked; pages without a text layer are rendered at 300 dpi and read with Tesseract OCR. Mixed PDFs are handled page by page                                                                              | `extract.py` → `_ocr_page`                           |
 | Text normalisation                      | Unicode NFKC, ligatures, smart quotes, words hyphenated across lines, whitespace; numbered headings detected in OCR text                                                                                                   | `extract.py` → `normalise_text`, `_split_paragraphs` |
@@ -133,8 +133,10 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    A["Upload PDF / DOCX"] --> B{"File type"}
+    A["Upload PDF / DOCX / XLSX / CSV"] --> B{"File type"}
     B -->|DOCX| C["python-docx<br/>paragraphs, headings, tables"]
+    B -->|"XLSX / CSV"| X["openpyxl / csv<br/>rows with headers + cell ranges,<br/>formulas, missing values"]
+    X --> G
     B -->|PDF| D{"Text layer on page?"}
     D -->|Yes| E["PyMuPDF<br/>layout blocks + table rows"]
     D -->|"No (scanned)"| F["Render 300 dpi<br/>Tesseract OCR"]
@@ -150,6 +152,25 @@ flowchart TD
     J --> N[("PostgreSQL + pgvector")]
     M --> N
 ```
+
+#### Spreadsheets and CSV
+
+Excel and CSV files are read from their layout, with no rules for a particular file:
+
+- **Each row keeps its context.** A data row is written with its row label, the column header
+  above it and its exact location, e.g.
+  `Projected visits [Forecast!B10:G10]: 2029 = 100,000; 2030 = 110,000; …`. A short label row
+  such as "Capital allowance (AUD)" is kept as a group name for the rows under it. Answers can
+  therefore cite a sheet and cell range (`Forecast!B10:G10`) or CSV rows (`rows 2-6`).
+- **Formulas.** Each workbook is read twice: once for formulas, once for the values Excel last
+  calculated. A formula cell is shown with both. A formula that has never been calculated is
+  reported as "not calculated in the file", never guessed. The file only stores results for its
+  saved inputs (for example one scenario), and this is recorded as a data note.
+- **Missing data.** A blank CSV cell is recorded as missing ("not available; not zero"), shown
+  under "Data notes" in the register and indexed, so answers report the gap instead of using 0.
+- **Other checks:** delimiter and text encoding are detected; a column with the same value in every
+  row is stated once; workbooks with macros are rejected; the parsed cells are stored in
+  `documents.structured` for the deterministic calculations.
 
 ### 3.2 Question answering
 
@@ -446,13 +467,16 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-48 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+57 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
 Security tests cover sign-in, workspace isolation, roles and upload validation. Job tests cover
 progress and logs, cancelling waiting and running jobs, automatic retry, giving up after the last
-attempt, manual retry, and recovery of a job interrupted by a crash.
+attempt, manual retry, and recovery of a job interrupted by a crash. Spreadsheet tests (on
+workbooks generated in the test, not the assessment files) cover header and group detection,
+cell ranges, formulas with and without calculated values, percentages, CSV delimiters and
+encodings, missing values, and citations by cell range.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -472,6 +496,9 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 - Document status and dates are extracted by the model; if a document does not state its approval
   status, ranking falls back to "unknown" and the document date.
 - Word files have no fixed pages, so their references use section headings instead of page numbers.
+- Spreadsheet layout is detected by simple rules (header rows, label rows, blank rows end a table).
+  Unusual layouts (several tables side by side, pivot tables, charts) are read row by row and may
+  lose some column context. Old `.xls` and macro workbooks are not accepted.
 - OCR uses Tesseract with English and default settings; handwriting and complex scanned tables are
   not reliably extracted, and there is no per-page OCR confidence score.
 - The quote check tolerates OCR noise (≥85% word match); it can occasionally accept a near-quote or
@@ -520,9 +547,10 @@ app/
   auth.py              Accounts, password hashing, tokens, workspace roles
   jobs.py              Background job queue: progress, cancel, retry, recovery, logs
   worker.py            Run the job worker as its own process (`python -m app.worker`)
+  ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (48 tests)
+tests/                 pytest suite (57 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results

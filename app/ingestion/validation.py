@@ -1,7 +1,9 @@
 """Upload validation: size, allowed type, real file signature and a safe file name.
 
 The extension alone is not trusted. A file is accepted only if its content matches the
-type it claims to be (PDF header, or a ZIP package with the right Office part inside).
+type it claims to be (PDF header, a ZIP package with the right Office part inside, or
+readable text for CSV). Office packages are also checked against "zip bombs" (a small file
+that expands to a huge one).
 """
 
 from __future__ import annotations
@@ -21,8 +23,9 @@ class UploadRejected(ValueError):
         self.status = status
 
 
-ALLOWED = {".pdf": "pdf", ".docx": "docx"}
-OFFICE_PART = {"docx": "word/document.xml"}
+ALLOWED = {".pdf": "pdf", ".docx": "docx", ".xlsx": "xlsx", ".csv": "csv"}
+OFFICE_PART = {"docx": "word/document.xml", "xlsx": "xl/workbook.xml"}
+MAX_EXPANDED_BYTES = 300 * 1024 * 1024
 
 
 def safe_filename(name: str) -> str:
@@ -54,6 +57,14 @@ def validate_upload(filename: str, data: bytes) -> tuple[str, str]:
             with zipfile.ZipFile(io.BytesIO(data)) as package:
                 if OFFICE_PART[file_type] not in package.namelist():
                     raise UploadRejected(f"The file is named {suffix} but is not a valid {suffix} document.")
+                if sum(info.file_size for info in package.infolist()) > MAX_EXPANDED_BYTES:
+                    raise UploadRejected("The file expands to an unsafe size when opened.", 413)
+                if file_type == "xlsx" and "xl/vbaProject.bin" in package.namelist():
+                    raise UploadRejected("Workbooks with macros are not accepted. Save the file as a plain .xlsx.")
         except zipfile.BadZipFile:
             raise UploadRejected(f"The file is named {suffix} but is not a valid {suffix} document.") from None
+    if file_type == "csv":
+        head = data[:65536]
+        if b"\x00" in head or head[:4] in (b"PK\x03\x04", b"%PDF"):
+            raise UploadRejected("The file is named .csv but is not a text file.")
     return name, file_type

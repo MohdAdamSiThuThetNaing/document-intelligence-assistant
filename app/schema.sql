@@ -152,3 +152,11 @@ CREATE TABLE IF NOT EXISTS job_events (
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS job_events_job ON job_events (job_id, id);
+
+-- ---------------------------------------------------------------------------
+-- Spreadsheets and CSV: cell ranges for citations, parsed cells for calculations.
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS cell_range text;
+ALTER TABLE facts ADD COLUMN IF NOT EXISTS cell_range text;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS structured jsonb;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS data_summary text;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS quality_notes jsonb NOT NULL DEFAULT '[]'::jsonb;

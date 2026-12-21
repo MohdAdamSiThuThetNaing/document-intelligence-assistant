@@ -1,4 +1,4 @@
-"""Text extraction for PDF and Word documents.
+"""Text extraction for PDF and Word documents (spreadsheets and CSV: see tabular.py).
 
 PDF: PyMuPDF reads the native text layer page by page. A page whose native text is
 (almost) empty is treated as scanned: it is rendered to an image and read with Tesseract
@@ -30,6 +30,7 @@ class Block:
     page: int | None = None  # 1-based page for PDFs
     section: str | None = None  # nearest heading
     kind: str = "paragraph"  # paragraph | heading | table
+    ref: str | None = None  # spreadsheet cell range ("Forecast!B10:G10") or CSV row ("row 4")
 
 
 @dataclass
@@ -38,6 +39,10 @@ class ExtractedDocument:
     blocks: list[Block]
     page_count: int | None = None
     ocr_pages: list[int] = field(default_factory=list)
+    # Spreadsheets and CSV: parsed cells for calculations, a short size summary and data warnings.
+    structured: dict | None = None
+    data_summary: str | None = None
+    quality_notes: list[str] = field(default_factory=list)
 
     @property
     def method(self) -> str:
@@ -276,6 +281,16 @@ def extract(filename: str, data: bytes) -> ExtractedDocument:
         return extract_pdf(data)
     if name.endswith(".docx"):
         return extract_docx(data)
+    if name.endswith(".xlsx"):
+        from app.ingestion.tabular import extract_xlsx
+
+        return extract_xlsx(data)
+    if name.endswith(".csv"):
+        from app.ingestion.tabular import extract_csv
+
+        return extract_csv(data)
     if name.endswith(".doc"):
         raise ExtractionError("Old .doc files are not supported. Save the file as .docx.")
-    raise ExtractionError("Only PDF and Word (.docx) files are supported.")
+    if name.endswith(".xls"):
+        raise ExtractionError("Old .xls files are not supported. Save the file as .xlsx.")
+    raise ExtractionError("Supported files: PDF, Word (.docx), Excel (.xlsx) and CSV.")
