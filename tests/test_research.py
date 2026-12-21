@@ -61,8 +61,8 @@ DATA = {"meta": {}, "errors": [], "data": {
                    {"id": "AGE", "name": "Age", "values": [{"id": "TOT", "name": "All ages"}]},
                    {"id": "ASGS_2021", "name": "Region", "values": [{"id": "36910", "name": "Toowoomba"}]},
                    {"id": "FREQ", "name": "Frequency", "values": [{"id": "A", "name": "Annual"}]}],
-        "observation": [{"id": "TIME_PERIOD", "values": [{"id": "2021"}, {"id": "2022"}, {"id": "2023"}, {"id": "2024"}]}]}},
-    "dataSets": [{"series": {"0:0:0:0:0": {"observations": {"0": [170000], "1": [172000], "2": [174000], "3": [176500]}}}}]}}
+        "observation": [{"id": "TIME_PERIOD", "values": [{"id": "2024"}, {"id": "2023"}, {"id": "2022"}, {"id": "2021"}]}]}},
+    "dataSets": [{"series": {"0:0:0:0:0": {"observations": {"0": [176500], "1": [174000], "2": [172000], "3": [170000]}}}}]}}  # newest first, as the live API
 
 PAGE = ("<html><head><title>Regional tourism snapshot</title><script>evil()</script></head><body><nav>Menu</nav>"
         "<p>" + "Visitors to the region spent $1.2 billion in the year to June. " * 8 + "</p><footer>Copyright</footer></body></html>")

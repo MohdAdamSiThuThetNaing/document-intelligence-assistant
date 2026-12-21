@@ -189,6 +189,8 @@ def parse_jsondata(payload: dict) -> list[dict]:
         for obs_index, values in sorted(series.get("observations", {}).items(), key=lambda kv: int(kv[0])):
             if values and values[0] is not None:
                 points.append((periods[int(obs_index)], values[0]))
+        # Observation order is the API's (newest first with lastNObservations): sort by period.
+        points.sort(key=lambda p: str(p[0]))
         out.append({"labels": labels, "points": points})
     return out
 
