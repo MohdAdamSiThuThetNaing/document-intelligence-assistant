@@ -1,0 +1,156 @@
+"""Ingestion pipeline: file -> text -> profile + facts -> chunks -> embeddings -> PostgreSQL."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from datetime import date
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.config import get_settings
+from app.db import connection, to_vector
+from app.ingestion.chunking import chunk_blocks
+from app.ingestion.extract import ExtractedDocument, extract
+from app.llm import get_provider
+from app.text_utils import quote_in_text
+
+MAX_PROFILE_CHARS = 60_000
+
+DocRole = Literal["proposal", "project_update", "risk_register", "contract", "report", "other"]
+DocStatus = Literal["draft", "proposed", "approved", "superseded", "unknown"]
+
+
+class ExtractedFact(BaseModel):
+    field: str = Field(description="snake_case name, e.g. budget, project_manager, completion_date")
+    value: str = Field(description="The value exactly as stated, e.g. 'AUD 2,450,000'")
+    quote: str = Field(description="Verbatim sentence from the document that states the value")
+    page: int | None = None
+    section: str | None = None
+
+
+class DocumentProfile(BaseModel):
+    title: str
+    doc_role: DocRole
+    status: DocStatus
+    version_label: str | None = None
+    document_date: str | None = Field(None, description="YYYY-MM-DD if stated")
+    project_name: str | None = None
+    summary: str = Field(description="2-3 sentence factual summary")
+    facts: list[ExtractedFact] = Field(default_factory=list)
+
+
+PROFILE_SYSTEM = """You extract structured information from business project documents.
+Rules:
+- Use ONLY the document text provided. Never infer or invent values.
+- Every fact needs a verbatim quote copied exactly from the text, plus its page/section marker.
+- status: 'approved' only if the document itself says it is approved/endorsed;
+  'proposed' for proposals awaiting approval; 'unknown' if not stated.
+- Use these fact field names where they apply: budget, project_manager, project_sponsor,
+  client, start_date, completion_date, completion_period, scope, approval_date, approved_by,
+  change_summary. Add other snake_case fields only for important project facts.
+- If a value is not in the document, leave it out. Do not guess."""
+
+
+def _profile_input(doc: ExtractedDocument, filename: str) -> str:
+    lines = [f"FILE NAME: {filename}", f"FILE TYPE: {doc.file_type}", ""]
+    for block in doc.blocks:
+        loc = []
+        if block.page:
+            loc.append(f"p.{block.page}")
+        if block.section:
+            loc.append(f"Section: {block.section}")
+        lines.append(f"[{' | '.join(loc) or 'start'}] {block.text}")
+    text = "\n".join(lines)
+    return text[:MAX_PROFILE_CHARS]
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def embedding_header(profile: dict, section: str | None) -> str:
+    parts = [f"Document: {profile['title']}", f"Type: {profile['doc_role']}", f"Status: {profile['status']}"]
+    if profile.get("document_date"):
+        parts.append(f"Date: {profile['document_date']}")
+    header = " | ".join(parts)
+    return f"{header}\nSection: {section}" if section else header
+
+
+def profile_document(doc: ExtractedDocument, filename: str) -> dict:
+    llm = get_provider()
+    profile = llm.generate_json(
+        "document_profile",
+        PROFILE_SYSTEM,
+        "Extract the document profile and key facts.\n\n" + _profile_input(doc, filename),
+        DocumentProfile,
+    )
+    # Anti-hallucination: keep only facts whose quote really appears in the document.
+    full_text = doc.full_text()
+    profile["facts"] = [
+        f for f in profile["facts"] if f["value"].strip() and quote_in_text(f["quote"], full_text)
+    ]
+    return profile
+
+
+class DuplicateDocument(Exception):
+    def __init__(self, document_id: str):
+        super().__init__(document_id)
+        self.document_id = document_id
+
+
+def ingest(filename: str, data: bytes) -> str:
+    settings = get_settings()
+    file_hash = hashlib.sha256(data).hexdigest()
+    with connection() as conn:
+        row = conn.execute("SELECT id FROM documents WHERE file_hash = %s", (file_hash,)).fetchone()
+    if row:
+        raise DuplicateDocument(str(row["id"]))
+
+    doc = extract(filename, data)
+    profile = profile_document(doc, filename)
+    chunks = chunk_blocks(doc.blocks, settings.chunk_size_chars, settings.chunk_overlap_chars)
+    vectors = get_provider().embed_documents(
+        [f"{embedding_header(profile, c.section)}\n\n{c.content}" for c in chunks]
+    )
+
+    document_id = str(uuid.uuid4())
+    with connection() as conn, conn.transaction():
+        conn.execute(
+            """INSERT INTO documents (id, filename, file_type, file_hash, title, doc_role, status,
+                   version_label, document_date, project_name, summary, page_count, ocr_pages,
+                   extraction_method)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                document_id, filename, doc.file_type, file_hash, profile["title"],
+                profile["doc_role"], profile["status"], profile.get("version_label"),
+                _parse_date(profile.get("document_date")), profile.get("project_name"),
+                profile["summary"], doc.page_count, doc.ocr_pages, doc.method,
+            ),
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO chunks (document_id, chunk_index, page_start, page_end, section,
+                       content, embedding)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s::vector)""",
+                [
+                    (document_id, c.index, c.page_start, c.page_end, c.section, c.content,
+                     to_vector(v))
+                    for c, v in zip(chunks, vectors, strict=True)
+                ],
+            )
+            cur.executemany(
+                "INSERT INTO facts (document_id, field, value, quote, page, section) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                [
+                    (document_id, f["field"], f["value"], f["quote"], f.get("page"), f.get("section"))
+                    for f in profile["facts"]
+                ],
+            )
+    return document_id
