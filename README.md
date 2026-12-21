@@ -18,7 +18,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 5. [Setup and running locally](#5-setup-and-running-locally)
 6. [Using the application](#6-using-the-application)
 7. [Technical decisions](#7-technical-decisions)
-8. [Testing](#8-testing)
+8. [Testing and evaluation](#8-testing-and-evaluation)
 9. [Known limitations](#9-known-limitations)
 10. [Proposed future improvements](#10-proposed-future-improvements)
 11. [Project structure and API](#11-project-structure-and-api)
@@ -73,6 +73,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Processing pipeline diagram | [Section 3](#3-processing-pipeline) and `docs/pipeline.png` |
 | Screen recording | Submitted separately (demo script in [Section 6](#6-using-the-application)) |
 | Known limitations and future improvements | [Sections 9 and 10](#9-known-limitations) |
+| Evidence that the test questions pass | Evaluation harness, [Section 8.1](#81-evaluation-harness-answer-quality-on-the-assessment-documents) |
 
 ---
 
@@ -203,13 +204,13 @@ sequenceDiagram
 The test documents are **Document A** (original proposal, Word), **Document B** (approved project
 update, scanned PDF) and **Document C** (risk register, PDF).
 
-| Question | How the system answers it |
-|---|---|
-| What is the currently approved project budget? | Retrieves budget passages from A and B. The register ranks B (approved) above A (proposed), so the answer gives B's figure and records A's figure as a superseded value in a conflict panel. |
-| What is the revised project completion period? | Same version logic. The cited passage comes from the scanned Document B, read by OCR, with its page number. |
-| What changed between the original proposal and the approved update? | Per-document diversity guarantees passages from both A and B; the answer lists each changed item with both values and their sources. |
-| What are the key project risks and mitigation strategies? | Risk-register table rows are extracted as rows and kept intact in chunks, so each risk is retrieved with its rating and mitigation from Document C. |
-| Who is the assigned project manager? | Answered from the highest-authority document that names a manager. If the documents name different people, the conflict and the applicable version are shown; if none names one, the answer is "not available in the documents". |
+| Question | Expected answer (from the documents) | How the system gets there |
+|---|---|---|
+| What is the currently approved project budget? | **AUD 120,000** (Document B); the proposal's AUD 100,000 is superseded | Retrieves the budget from A and B. The register ranks B (approved, 10 Dec 2026, "formally supersedes" A) above A (draft proposal), so the answer gives AUD 120,000 and shows AUD 100,000 in a conflict panel. |
+| What is the revised project completion period? | **Eight months** (Document B); was six months | Same version logic. The cited passage comes from the scanned Document B, read by OCR. |
+| What changed between the original proposal and the approved update? | Budget AUD 100,000 → 120,000; period six → eight months; stakeholder consultation is now mandatory | Per-document diversity guarantees passages from both A and B; each change is listed with both values and sources. |
+| What are the key project risks and mitigation strategies? | R-01 delayed stakeholder responses → start consultation early and follow up; R-02 incomplete economic data → verify data and flag gaps (Document C) | Risk sections of the register are kept intact as chunks (headings such as "R-01" start a chunk), so each risk is retrieved with its impact and mitigation. |
+| Who is the assigned project manager? | **Not stated in any of the three documents** | No passage supports a name, so the answer is "not available in the documents" instead of a guess. The evaluation harness checks this. |
 
 **Conflicts, versions and missing information** are handled in three ways:
 
@@ -288,7 +289,7 @@ passages and key facts. "Key facts" shows the extracted facts with their page/se
 **Ask the documents.** Type a question or click one of the five assessment questions. The answer
 shows its status, the applicable document, any conflict between documents, information that is
 not available, and an evidence panel with the verified quote for each citation. Clicking a
-citation marker (`S1`) highlights its evidence.
+citation marker (`S1`) highlights its evidence, and "Show full passage" opens the whole source passage.
 
 **Business report.** Generate a report (optionally with a focus, or click a suggested focus such as
 "Proposal vs approved update"). Ask for changes in the "Request changes" panel or click a suggested
@@ -330,12 +331,41 @@ change. Download the report as Word or Markdown.
 
 ---
 
-## 8. Testing
+## 8. Testing and evaluation
 
-20 automated tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF
-tables), chunking, quote verification, upload and duplicate handling, fact filtering, authority
-ranking, grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path,
-report generation, revision and export, and Gemini retry/fallback behaviour.
+### 8.1 Evaluation harness (answer quality on the assessment documents)
+
+`scripts/evaluate.py` runs the assessment questions against the running application and scores
+each answer against an answer key written from the three assessment documents
+(`eval/assessment_cases.json`).
+
+```bash
+python -m uvicorn app.main:app            # in one terminal
+python scripts/evaluate.py --upload /path/to/assessment/documents
+```
+
+| Case | What is checked |
+|---|---|
+| Approved budget | Answer contains AUD 120,000, cites the Approved Project Update, reports the conflict with the proposal's AUD 100,000, citation verified |
+| Revised completion period | Answer contains eight months, cites the update, reports the conflict with six months |
+| What changed | Mentions both budgets, both periods and the new stakeholder consultation requirement; cites both A and B |
+| Risks and mitigation | Mentions both risks (stakeholder responses, economic data) and their mitigations; cites the Risk Register |
+| Project manager | **No document names a project manager**, so the answer must say it is not available (no invented name) |
+| Unanswerable question | Insurance policy number is not in the documents: must be "not found" |
+| Current baseline | Identifies the Approved Project Update as the current baseline |
+
+Each case checks up to six things: **status**, **content** (expected values), **sources** (expected
+documents cited), **grounding** (at least one verified quote), **conflict** (version conflict
+reported) and **refusal** (unavailable information acknowledged). The script prints a scorecard
+and saves `eval/last_run.md` and `eval/last_run.json`. It returns a non-zero exit code if any case
+fails, so it can run in CI.
+
+### 8.2 Automated tests
+
+24 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
+grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
+generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -346,8 +376,7 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
 ```
 
 `samples/` contains fictional test documents in the same three formats (created by
-`scripts/make_samples.py`) with deliberately conflicting values. The assessment documents are
-uploaded through the UI.
+`scripts/make_samples.py`) with deliberately conflicting values.
 
 ---
 
@@ -364,18 +393,19 @@ uploaded through the UI.
 - Single-user demo: no authentication or per-user access control.
 - Extracted facts sent to the model are limited to documents found by retrieval; large collections
   would need finer filtering.
-- No automated answer-quality evaluation set yet beyond the unit and integration tests.
+- The evaluation set is small (seven questions on three documents); it shows the behaviour on the
+  assessment documents but is not a statistically meaningful benchmark.
 
 ## 10. Proposed future improvements
 
-1. **Evaluation harness**: a gold question set (including the five assessment questions) measuring
-   retrieval recall@k, citation accuracy and faithfulness in CI.
+1. **Larger evaluation set**: more questions and documents, retrieval recall@k and an LLM-judged
+   faithfulness score, run automatically in CI.
 2. **Background ingestion queue** with job status for large files and batches.
 3. **Layout-aware OCR** (e.g. Azure Document Intelligence) for scanned tables, with confidence scores.
 4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
 5. **Authentication and row-level security** (Entra ID / SSO + PostgreSQL RLS).
 6. **Explicit version links** set by users (document X supersedes Y), not only inferred.
-7. **Source viewer**: show the original page next to each citation; stream answers as they are generated.
+7. **Original page viewer**: show the rendered PDF page next to each citation; stream answers as they are generated.
 8. **Local model option** (Ollama) for fully offline or sensitive deployments.
 
 ---
@@ -399,8 +429,10 @@ app/
     grounding.py       Citation verification
   reports.py           Report generation, revision, export
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (20 tests)
+tests/                 pytest suite (24 tests)
+scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
+eval/                  Answer key and latest evaluation results
 samples/               Fictional test documents
 docs/pipeline.png      Pipeline diagram (source: docs/pipeline.dot)
 ```
