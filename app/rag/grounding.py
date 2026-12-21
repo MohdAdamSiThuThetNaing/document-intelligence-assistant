@@ -16,7 +16,7 @@ from app.text_utils import quote_in_text
 
 
 class Citation(BaseModel):
-    source_id: str = Field(description="Id of the source, e.g. S2 or F1")
+    source_id: str = Field(description="Id of the source, e.g. S2, F1 or C1")
     quote: str = Field(description="Short verbatim quote copied from that source")
 
 
@@ -38,7 +38,7 @@ def check_citations(citations: list[dict], sources: list[Source]) -> list[dict]:
     return checked
 
 
-_MARKER = re.compile(r"\[((?:S|F)\d+(?:\s*,\s*(?:S|F)\d+)*)\]")
+_MARKER = re.compile(r"\[((?:S|F|C)\d+(?:\s*,\s*(?:S|F|C)\d+)*)\]")
 
 
 def clean_markers(text: str, sources: list[Source]) -> str:

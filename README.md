@@ -235,6 +235,43 @@ again without uploading it.
 | **Remove** | Delete the document with its passages, facts, links and stored file, then re-run the analysis. |
 | **Original** | Download the stored original file. |
 
+### 3.1d Deterministic financial calculations
+
+Figures that need arithmetic (scenario results, totals, growth rates) are calculated in Python,
+never by the language model (`app/finance/`).
+
+```mermaid
+flowchart LR
+    A["XLSX cells and formulas<br/>(stored at upload)"] --> B["Formula engine<br/>parse + recalculate"]
+    B --> C{"Same results as<br/>Excel saved?"}
+    C -->|"Yes: 69 of 69"| D["Find scenario switch<br/>CHOOSE(input, option1, option2, ...)"]
+    D --> E["Recalculate every formula<br/>for each scenario"]
+    F["CSV data table"] --> G["Year-on-year growth, CAGR<br/>missing values never filled"]
+    E --> H["Calculation sources C1, C2 ...<br/>cited in answers and reports"]
+    G --> H
+    E --> I["Financials tab<br/>tables + charts"]
+    G --> I
+```
+
+- **Formula engine.** A small Excel expression parser (no `eval`) supports references across
+  sheets, ranges, arithmetic, comparisons and SUM, AVERAGE, MIN, MAX, COUNT, ROUND, IF, IFERROR,
+  CHOOSE, AND/OR/NOT and SUMPRODUCT. Unsupported functions, circular references and errors such as
+  `#DIV/0!` are reported for that cell, never guessed. Blank inputs read as 0 (as in Excel) and are
+  listed.
+- **Check against Excel.** Every formula is recalculated and compared with the value Excel saved.
+  On the assessment workbook all 69 formulas match, which shows the engine computes the model the
+  same way Excel does before it is trusted for other scenarios.
+- **Scenarios** are found from the formulas, not from names: an input cell that `CHOOSE(...)`
+  uses to pick between options is a scenario switch, and the options are named from the row
+  labels of the cells they pick (here `Forecast!C5`: Downside, Base, Upside). Each scenario is
+  recalculated by changing only that input.
+- **Data tables.** Year-on-year growth between consecutive available values and the CAGR from the
+  first to the last available value. Growth across a missing value is "not available", and the
+  CAGR states which values it used.
+- **Answers** receive the results as numbered calculation sources (`C1`, `C2` …) with their cell
+  ranges and are told to use and cite them instead of doing arithmetic. Their quotes are verified
+  like any other citation.
+
 ### 3.2 Question answering
 
 ```mermaid
@@ -530,7 +567,7 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-74 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+98 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
@@ -546,7 +583,10 @@ supersession changes the ranking, that relationships, conflict values and gaps w
 are dropped, that removing a document re-runs the analysis, and that analyses are workspace-isolated.
 Lifecycle tests cover original-file download, in-place reindex, reindex-all with skipped documents,
 a cancelled reindex leaving the old index intact, replacement with superseded history, delete, and
-role and workspace checks on every action.
+role and workspace checks on every action. Finance tests cover operator precedence and functions,
+cross-sheet references, unsupported functions and circular references, the Excel check (including a
+mismatch), scenario-switch detection through linked cells, scenario recalculation, growth and CAGR
+with a missing value, and calculation sources reaching the answer prompt.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -616,6 +656,9 @@ app/
     grounding.py       Citation verification
   reports.py           Report generation, revision, export
   analysis.py          Workspace analysis: relationships, conflicts, information gaps
+  finance/formula.py   Excel formula parser and evaluator
+  finance/engine.py    Excel check, scenario detection and recalculation, growth and CAGR
+  finance/sources.py   Calculation results as citable sources (C1, C2 ...)
   auth.py              Accounts, password hashing, tokens, workspace roles
   jobs.py              Background job queue: progress, cancel, retry, recovery, logs
   worker.py            Run the job worker as its own process (`python -m app.worker`)
@@ -623,7 +666,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (74 tests)
+tests/                 pytest suite (98 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -659,6 +702,7 @@ also need `X-Workspace-Id`.
 | GET    | `/api/jobs/{id}`                           | Job status, progress, result and log         |
 | POST   | `/api/jobs/{id}/cancel`                    | Cancel a waiting or running job              |
 | POST   | `/api/jobs/{id}/retry`                     | Retry a failed or cancelled job              |
+| GET    | `/api/finance`                             | Excel check, scenarios, growth and CAGR      |
 | GET    | `/api/analysis`                            | Relationships, conflicts and gaps            |
 | POST   | `/api/analysis`                            | Run the workspace analysis again (`202` job) |
 

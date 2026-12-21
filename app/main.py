@@ -24,6 +24,7 @@ from app.ingestion.validation import UploadRejected, validate_upload
 from app.llm import LLMError
 from app.rag.answer import answer_question
 from app.analysis import get_analysis
+from app.finance.engine import finance_for_workspace
 from app.rag.retrieve import document_register
 
 log = logging.getLogger("docintel")
@@ -368,6 +369,15 @@ def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
         media_type="text/markdown",
         headers={"Content-Disposition": 'attachment; filename="report.md"'},
     )
+
+
+# --------------------------------------------------------------------------- financial calculations
+
+
+@app.get("/api/finance")
+def finance(ctx: Context = Viewer):
+    """Deterministic recalculation of spreadsheets (formula check, scenarios) and data-table growth."""
+    return finance_for_workspace(ctx.workspace_id)
 
 
 # --------------------------------------------------------------------------- document analysis

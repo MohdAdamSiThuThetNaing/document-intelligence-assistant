@@ -108,6 +108,7 @@
     <nav class="modes" role="tablist" aria-label="Workspace">
       <button role="tab" class="mode active" id="tab-ask" aria-selected="true" aria-controls="view-ask">Ask the documents</button>
       <button role="tab" class="mode" id="tab-report" aria-selected="false" aria-controls="view-report">Business report</button>
+      <button role="tab" class="mode" id="tab-finance" aria-selected="false" aria-controls="view-finance">Financials</button>
       <button role="tab" class="mode" id="tab-analysis" aria-selected="false" aria-controls="view-analysis">Document analysis</button>
     </nav>
 
@@ -178,6 +179,11 @@
           </form>
         </aside>
       </div>
+    </section>
+
+    <section id="view-finance" role="tabpanel" aria-labelledby="tab-finance" class="view" hidden>
+      <p class="hint">Calculated by the finance engine from the spreadsheets' own formulas and data, not by the AI model. Answers and reports cite these results.</p>
+      <div id="finance-body"></div>
     </section>
 
     <section id="view-analysis" role="tabpanel" aria-labelledby="tab-analysis" class="view" hidden>

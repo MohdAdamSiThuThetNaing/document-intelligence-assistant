@@ -263,3 +263,26 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 .register-title { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .readonly .edit-only, .readonly #reindex-all { display: none; }
 .edit-only { display: contents; }
+
+/* Financials (series colours: validated categorical slots 1-3) */
+:root { --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; }
+.finance-card { background: var(--surface); border: 1px solid var(--rule-soft); border-radius: 4px; padding: 16px 18px; margin-top: 16px; }
+.finance-card header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.finance-card h3 { margin: 0; font-size: 16px; }
+.row-pick { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--ink-2); margin: 8px 0 12px; }
+.row-pick select { padding: 5px 8px; border: 1px solid #c3ccd8; border-radius: 4px; font: inherit; }
+.fin-table { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+.fin-table th, .fin-table td { padding: 6px 12px; border-bottom: 1px solid var(--rule-soft); text-align: right; }
+.fin-table th:first-child, .fin-table tbody th { text-align: left; font-weight: 600; }
+.fin-table thead th { color: var(--muted); font-weight: 600; font-size: 13px; }
+.fin-table tr.missing td { color: var(--superseded); font-style: italic; }
+.fin-cite { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.chart { width: 100%; max-width: 680px; height: auto; display: block; margin-top: 6px; }
+.chart .grid { stroke: var(--rule-soft); stroke-width: 1; }
+.chart .tick { font-size: 11px; fill: var(--muted); }
+.chart .series-label { font-size: 12px; fill: var(--ink-2); }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--ink-2); margin-top: 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.stat { display: flex; align-items: baseline; gap: 10px; margin: 4px 0; }
+.stat-value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat-label { color: var(--muted); font-size: 13px; }

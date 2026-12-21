@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.finance.sources import finance_sources
 from app.llm import get_provider
 from app.rag.grounding import Citation, check_citations, cited_ids, clean_markers
 from app.rag.retrieve import build_sources, document_register, format_register, format_sources
@@ -57,12 +58,21 @@ Versions and conflicts:
    the applicable value while mentioning the superseded one.
 7. Set `applicable_document` to the title of the document your answer relies on.
 
+Calculations:
+8. Sources C1, C2 ... are results of the deterministic finance engine, recalculated from the
+   spreadsheets' formulas (each scenario) and data tables (growth, CAGR). For any calculated
+   figure (scenario results, totals, growth rates) use these values and cite them; never do
+   arithmetic yourself. If a figure needs a calculation no C source contains, say it is not
+   calculated rather than estimating it. State the scenario and any missing values used.
+
 Style: concise, factual, plain business English."""
 
 
 def answer_question(question: str, workspace_id: str) -> dict:
     question = question.strip()
     sources = build_sources([question], workspace_id)
+    if sources:
+        sources += finance_sources(workspace_id, question, sources)
     register = document_register(workspace_id)
 
     if not sources:

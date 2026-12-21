@@ -66,7 +66,7 @@ function inline(text) {
   return esc(text)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/^_(.+)_$/, "<em>$1</em>")
-    .replace(/\s?\[((?:S|F)\d+\??(?:,\s*(?:S|F)\d+\??)*)\]/g, (_m, ids) =>
+    .replace(/\s?\[((?:S|F|C)\d+\??(?:,\s*(?:S|F|C)\d+\??)*)\]/g, (_m, ids) =>
       ids.split(",").map((raw) => {
         const id = raw.trim().replace("?", "");
         const unverified = raw.includes("?") || (verifiedIds.size && !verifiedIds.has(id));
@@ -333,7 +333,8 @@ zone.addEventListener("drop", (e) => { const files = [...e.dataTransfer.files]; 
 
 function showTab(name) {
   if (name === "analysis") loadAnalysis();
-  for (const t of ["ask", "report", "analysis"]) {
+  if (name === "finance") loadFinance();
+  for (const t of ["ask", "report", "finance", "analysis"]) {
     const active = t === name;
     $(`#tab-${t}`).classList.toggle("active", active);
     $(`#tab-${t}`).setAttribute("aria-selected", String(active));
@@ -343,6 +344,117 @@ function showTab(name) {
 $("#tab-ask").addEventListener("click", () => showTab("ask"));
 $("#tab-report").addEventListener("click", () => showTab("report"));
 $("#tab-analysis").addEventListener("click", () => showTab("analysis"));
+$("#tab-finance").addEventListener("click", () => showTab("finance"));
+
+// ---------------------------------------------------------------- financials
+
+const SERIES_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+let financeData = [];
+
+function fmtNumber(v) {
+  if (v === null || v === undefined) return "—";
+  if (typeof v !== "number") return esc(String(v));
+  if (Math.abs(v) >= 1000) return Math.round(v).toLocaleString("en-AU");
+  return Number(v.toPrecision(6)).toString();
+}
+const fmtPct = (x) => (x === null || x === undefined ? "n/a" : `${(x * 100).toFixed(2)}%`);
+
+function lineChart(labels, series, title) {
+  // One axis only; a gap where a value is missing (never drawn as zero).
+  const W = 640, H = 260, L = 72, R = 120, T = 16, B = 32;
+  const all = series.flatMap((s) => s.values).filter((v) => typeof v === "number");
+  if (!all.length) return "";
+  let lo = Math.min(0, ...all), hi = Math.max(...all);
+  if (hi === lo) hi = lo + 1;
+  // Round tick steps (1, 2, 2.5 or 5 x a power of ten).
+  const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((st) => st >= raw);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const x = (i) => L + (labels.length === 1 ? 0 : (i * (W - L - R)) / (labels.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const ticks = [];
+  for (let t = lo; t <= hi + step / 2; t += step) ticks.push(t);
+  const grid = ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="grid"/><text x="${L - 8}" y="${y(t) + 4}" class="tick" text-anchor="end">${fmtNumber(t)}</text>`).join("");
+  const xl = labels.map((l, i) => `<text x="${x(i)}" y="${H - 10}" class="tick" text-anchor="middle">${esc(String(l))}</text>`).join("");
+  const lines = series.map((s, k) => {
+    const color = SERIES_COLORS[k % SERIES_COLORS.length];
+    let d = "", pen = false;
+    s.values.forEach((v, i) => { if (typeof v === "number") { d += `${pen ? "L" : "M"}${x(i)},${y(v)}`; pen = true; } else pen = false; });
+    const dots = s.values.map((v, i) => typeof v === "number"
+      ? `<circle cx="${x(i)}" cy="${y(v)}" r="4" fill="${color}" stroke="var(--surface)" stroke-width="2"><title>${esc(s.name)} · ${esc(String(labels[i]))}: ${fmtNumber(v)}</title></circle>` : "").join("");
+    const lastI = s.values.map((v, i) => (typeof v === "number" ? i : -1)).filter((i) => i >= 0).pop();
+    const label = lastI !== undefined ? `<text x="${x(lastI) + 10}" y="${y(s.values[lastI]) + 4}" class="series-label">${esc(s.name)}</text>` : "";
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2"/>${dots}${label}`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(title)}">${grid}${xl}${lines}</svg>`;
+}
+
+function legend(series) {
+  return series.length < 2 ? "" : `<div class="legend">${series.map((s, k) => `<span><i style="background:${SERIES_COLORS[k % SERIES_COLORS.length]}"></i>${esc(s.name)}</span>`).join("")}</div>`;
+}
+
+function workbookCard(r, index) {
+  const check = r.check;
+  const badge = check.ok ? `<span class="pill approved">${check.matched} of ${check.checked} formulas match Excel</span>`
+    : `<span class="pill proposed">${check.matched} of ${check.checked} formulas match Excel</span>`;
+  const rows = r.runs[0].rows.filter((row) => row.headers.filter(Boolean).length >= 2);
+  const pick = rows.findIndex((row) => /surplus|profit|net/i.test(row.label));
+  const options = rows.map((row, i) => `<option value="${i}" ${i === (pick >= 0 ? pick : rows.length - 1) ? "selected" : ""}>${esc(row.label)}</option>`).join("");
+  const sw = r.scenario_switch;
+  return `<article class="finance-card" data-index="${index}">
+    <header><h3>${esc(r.title)}</h3><div class="doc-file">${esc(r.filename)}</div>${badge}</header>
+    <p class="hint">${sw ? `Scenario switch <strong>${esc(sw.cell)}</strong> “${esc(sw.label)}”: ${sw.options.map((o) => `${o.value} = ${esc(o.name)}`).join(", ")}. The file was saved with ${esc(String(sw.current))}. Each scenario is recalculated from the formulas.` : "No scenario switch found: values are recalculated as saved."}</p>
+    ${rows.length ? `<label class="row-pick">Row <select data-row-pick>${options}</select></label><div class="row-view"></div>` : '<p class="hint">No multi-year rows to chart.</p>'}
+  </article>`;
+}
+
+function renderWorkbookRow(card) {
+  const r = financeData[card.dataset.index];
+  const rows = r.runs[0].rows.filter((row) => row.headers.filter(Boolean).length >= 2);
+  const i = Number(card.querySelector("[data-row-pick]").value);
+  const label = rows[i].label;
+  const headers = rows[i].headers;
+  const series = r.runs.map((run) => ({ name: run.scenario + (run.is_saved_case ? " (saved)" : ""), values: run.rows.find((x) => x.label === label && x.ref === rows[i].ref).values }));
+  const sum = (vals) => vals.filter((v) => typeof v === "number").reduce((a, b) => a + b, 0);
+  card.querySelector(".row-view").innerHTML = `
+    <table class="fin-table"><thead><tr><th>Scenario</th>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}<th>Sum</th></tr></thead><tbody>
+    ${series.map((s) => `<tr><th>${esc(s.name)}</th>${s.values.map((v) => `<td>${fmtNumber(v)}</td>`).join("")}<td>${fmtNumber(sum(s.values))}</td></tr>`).join("")}
+    </tbody></table>
+    <div class="fin-cite">Cells ${esc(rows[i].ref)}</div>
+    ${legend(series)}${lineChart(headers, series, label)}`;
+}
+
+function tableCard(r, index) {
+  const options = r.series.map((s, i) => `<option value="${i}">${esc(s.column)}</option>`).join("");
+  return `<article class="finance-card" data-index="${index}">
+    <header><h3>${esc(r.title)}</h3><div class="doc-file">${esc(r.filename)}</div></header>
+    ${r.series.length ? `<label class="row-pick">Column <select data-col-pick>${options}</select></label><div class="row-view"></div>` : '<p class="hint">No numeric columns.</p>'}
+  </article>`;
+}
+
+function renderTableColumn(card) {
+  const r = financeData[card.dataset.index];
+  const s = r.series[Number(card.querySelector("[data-col-pick]").value)];
+  const growth = Object.fromEntries(s.growth.map((g) => [String(g.to), g]));
+  card.querySelector(".row-view").innerHTML = `
+    <div class="stat"><span class="stat-value">${fmtPct(s.cagr)}</span><span class="stat-label">CAGR ${esc(String(s.first.key))}–${esc(String(s.last.key))}</span></div>
+    <p class="hint">${esc(s.basis)}.</p>
+    <table class="fin-table"><thead><tr><th>${esc(r.key)}</th><th>${esc(s.column)}</th><th>Change on previous</th></tr></thead><tbody>
+    ${r.keys.map((k) => { const v = s.values[String(k)]; const g = growth[String(k)];
+      return `<tr class="${v === null ? "missing" : ""}"><th>${esc(String(k))}</th><td>${v === null ? "missing (not zero)" : fmtNumber(v)}</td><td>${g ? (g.growth === null ? esc(g.note || "n/a") : fmtPct(g.growth)) : ""}</td></tr>`; }).join("")}
+    </tbody></table>
+    ${lineChart(r.keys, [{ name: s.column, values: r.keys.map((k) => s.values[String(k)]) }], s.column)}`;
+}
+
+async function loadFinance() {
+  const body = $("#finance-body");
+  try { financeData = await api("/api/finance"); } catch (err) { body.innerHTML = `<div class="notice warn">${esc(err.message)}</div>`; return; }
+  if (!financeData.length) { body.innerHTML = '<div class="empty"><p>Add an Excel workbook or CSV data table to see recalculated scenarios and growth.</p></div>'; return; }
+  body.innerHTML = financeData.map((r, i) => r.error ? `<article class="finance-card"><h3>${esc(r.title)}</h3><p class="notice warn">${esc(r.error)}</p></article>`
+    : r.type === "xlsx" ? workbookCard(r, i) : tableCard(r, i)).join("");
+  body.querySelectorAll("[data-row-pick]").forEach((sel) => { const card = sel.closest(".finance-card"); renderWorkbookRow(card); sel.addEventListener("change", () => renderWorkbookRow(card)); });
+  body.querySelectorAll("[data-col-pick]").forEach((sel) => { const card = sel.closest(".finance-card"); renderTableColumn(card); sel.addEventListener("change", () => renderTableColumn(card)); });
+}
 
 // ---------------------------------------------------------------- document analysis
 
