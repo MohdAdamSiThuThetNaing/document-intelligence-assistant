@@ -171,7 +171,7 @@ def _research_topic(workspace_id: str, run_id: str, topic: dict, log) -> list[di
     except Exception:  # noqa: BLE001 - fall back to the best name match
         chosen = []
     order = chosen + [c for c in candidates if c not in chosen]
-    for flow in order[:2]:
+    for flow in order[:3]:
         dims = abs_api.structure(flow)
         key, picked, problem = abs_api.choose_codes(dims, topic["places"], topic["search_terms"])
         if problem:

@@ -43,7 +43,7 @@ STRUCTURE = f"""<?xml version="1.0" encoding="utf-8"?>
 {codelist("CL_AGE", [("TOT", "All ages"), ("A04", "0 - 4"), ("A59", "5 - 9")])}
 {codelist("CL_LGA_2025", [("AUS", "Australia"), ("10050", "Albury"), ("36910", "Toowoomba")])}
 {codelist("CL_FREQ", [("A", "Annual"), ("Q", "Quarterly")])}
-{codelist("CL_REGION_TYPE", [("LGA2025", "Local Government Areas (2025)"), ("STE", "States and Territories")])}
+{codelist("CL_REGION_TYPE", [("LGA2025", "Local Government Areas (2025)"), ("STE", "States and Territories"), ("SA4", "Statistical Area Level 4")])}
 </structure:Codelists><structure:DataStructures><structure:DataStructure id="ABS_ANNUAL_ERP_LGA2025" agencyID="ABS" version="1.0.0">
 <structure:DataStructureComponents><structure:DimensionList id="DimensionDescriptor">
 {dimension("MEASURE", 1, "CL_ERP")}{dimension("SEX", 2, "CL_SEX")}{dimension("AGE", 3, "CL_AGE")}
@@ -105,6 +105,9 @@ def test_abs_parsing_and_key_building(fake_web):
     key, chosen, problem = abs_api.choose_codes(dims, ["Toowoomba"], ["population"])
     assert key == "ERP.3.TOT.36910..A" and problem is None  # REGION_TYPE: empty part = any type
     assert chosen["SEX"][0]["name"] == "Persons" and chosen["AGE"][0]["name"] == "All ages"
+    # "area" (from LGA = local government area) must not pull in "Statistical Area" region types.
+    key2, _, _ = abs_api.choose_codes(dims, ["Toowoomba"], ["estimated resident population LGA"])
+    assert key2 == "ERP.3.TOT.36910..A"
     _, _, missing = abs_api.choose_codes(dims, ["Atlantis"], [])
     assert "Atlantis" in missing
 
@@ -112,6 +115,13 @@ def test_abs_parsing_and_key_building(fake_web):
     assert "ABS,ABS_ANNUAL_ERP_LGA2025,1.0.0/ERP.3.TOT.36910..A" in url and "format=jsondata" in url
     assert series[0]["labels"]["Region"] == "Toowoomba"
     assert series[0]["points"] == [("2021", 170000), ("2022", 172000), ("2023", 174000), ("2024", 176500)]
+
+
+def test_abs_no_results_is_empty_not_an_error(monkeypatch):
+    def transport(url, headers):
+        raise http.FetchFailed("data.api.abs.gov.au answered HTTP 404")
+    monkeypatch.setattr(http, "transport", transport)
+    assert abs_api.data({"agency": "ABS", "id": "X", "version": "1.0.0"}, "A.B")[1] == []
 
 
 # --------------------------------------------------------------------------- safe fetching

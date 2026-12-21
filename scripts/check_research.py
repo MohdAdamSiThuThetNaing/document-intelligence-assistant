@@ -34,7 +34,11 @@ def main() -> int:
         print(f"  key: {key}")
         url, series = abs_api.data(flow, key)
         print(f"  {url}\n")
-        print(render_series(flow, [s for s in series if s["points"]]))
+        series = [s for s in series if s["points"]]
+        if not series:
+            print("  no observations for this key")
+            continue
+        print(render_series(flow, series))
         return 0
     return 1
 

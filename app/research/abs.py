@@ -20,7 +20,7 @@ import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from app.research.http import fetch
+from app.research.http import FetchFailed, fetch
 
 BASE = "https://data.api.abs.gov.au/rest"
 _dataflow_cache: tuple[float, list[dict]] | None = None
@@ -153,6 +153,9 @@ def choose_codes(dims: list[Dimension], places: list[str], terms: list[str]) -> 
         codes = dim.codes
         if dim.id in place_matches:
             picked = place_matches[dim.id]
+        elif dim.is_geography and place_matches:
+            # e.g. REGION_TYPE next to the matched LGA: any value (the place already fixes it).
+            picked = []
         elif len(codes) == 1:
             picked = codes
         elif "FREQ" in f"{dim.id} {dim.codelist or ''}".upper():
@@ -193,4 +196,9 @@ def parse_jsondata(payload: dict) -> list[dict]:
 def data(flow: dict, key: str, last_n: int = 10) -> tuple[str, list[dict]]:
     url = (f"{BASE}/data/{flow['agency']},{flow['id']},{flow['version']}/{key or 'all'}"
            f"?format=jsondata&lastNObservations={last_n}")
-    return url, parse_jsondata(json.loads(fetch(url).text()))
+    try:
+        return url, parse_jsondata(json.loads(fetch(url).text()))
+    except FetchFailed as exc:
+        if "HTTP 404" in str(exc):  # the SDMX API answers 404 when the key matches no data
+            return url, []
+        raise
