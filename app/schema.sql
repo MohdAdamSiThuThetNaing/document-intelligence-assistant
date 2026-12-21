@@ -199,3 +199,25 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_at timestamptz;
 ALTER TABLE document_relations ADD COLUMN IF NOT EXISTS origin text NOT NULL DEFAULT 'analysis';
 ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
 ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex'));
+
+-- ---------------------------------------------------------------------------
+-- Conversations: follow-up questions are answered in the context of earlier turns.
+CREATE TABLE IF NOT EXISTS conversations (
+    id            uuid PRIMARY KEY,
+    workspace_id  uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id       uuid REFERENCES users(id) ON DELETE CASCADE,
+    title         text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS conversations_user ON conversations (workspace_id, user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS conversation_turns (
+    id                   bigserial PRIMARY KEY,
+    conversation_id      uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    question             text NOT NULL,
+    standalone_question  text,
+    answer               jsonb NOT NULL,
+    created_at           timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS conversation_turns_conversation ON conversation_turns (conversation_id, id);

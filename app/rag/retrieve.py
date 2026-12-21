@@ -17,6 +17,7 @@ from datetime import date
 from app.config import get_settings
 from app.db import connection, to_vector
 from app.llm import get_provider
+from app.rag.rerank import rerank
 
 STATUS_RANK = {"approved": 3, "proposed": 1, "draft": 1, "unknown": 1, "superseded": 0}
 
@@ -85,26 +86,36 @@ def keyword_query(question: str) -> str | None:
     return " | ".join(dict.fromkeys(words)) or None
 
 
+# Filters applied in both the vector and the keyword search (so the top candidates are filtered
+# candidates, not a filtered top list).
+_FILTER = """
+      AND (%(docs)s::uuid[] IS NULL OR d.id = ANY(%(docs)s::uuid[]))
+      AND (%(roles)s::text[] IS NULL OR d.doc_role = ANY(%(roles)s::text[]))
+      AND (%(types)s::text[] IS NULL OR d.file_type = ANY(%(types)s::text[]))
+      AND (%(superseded)s OR NOT EXISTS (
+            SELECT 1 FROM document_relations r WHERE r.target_id = d.id AND r.relation = 'supersedes'))"""
+
 _SQL = """
 WITH q AS (SELECT %(qv)s::vector AS v),
 semantic AS (
     SELECT c.id, row_number() OVER (ORDER BY c.embedding <=> q.v) AS rank
-    FROM chunks c, q
-    WHERE c.workspace_id = %(ws)s
+    FROM chunks c JOIN documents d ON d.id = c.document_id, q
+    WHERE c.workspace_id = %(ws)s""" + _FILTER + """
     ORDER BY c.embedding <=> q.v
     LIMIT %(n)s
 ),
 keyword AS (
     SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.fts, query) DESC) AS rank
-    FROM chunks c, to_tsquery('english', %(kw)s) query
-    WHERE c.workspace_id = %(ws)s AND %(kw)s <> '' AND c.fts @@ query
+    FROM chunks c JOIN documents d ON d.id = c.document_id, to_tsquery('english', %(kw)s) query
+    WHERE c.workspace_id = %(ws)s AND %(kw)s <> '' AND c.fts @@ query""" + _FILTER + """
     LIMIT %(n)s
 )
 SELECT c.id, c.document_id, c.page_start, c.page_end, c.section, c.cell_range, c.content,
        1 - (c.embedding <=> q.v) AS similarity,
        k.id IS NOT NULL AS keyword_hit,
        COALESCE(1.0 / (60 + s.rank), 0) + COALESCE(1.0 / (60 + k.rank), 0) AS score,
-       d.title, d.filename, d.doc_role, d.status, d.document_date
+       d.title, d.filename, d.doc_role, d.status, d.document_date,
+       EXISTS (SELECT 1 FROM document_relations r WHERE r.target_id = d.id AND r.relation = 'supersedes') AS superseded
 FROM semantic s
 FULL OUTER JOIN keyword k ON s.id = k.id
 JOIN chunks c ON c.id = COALESCE(s.id, k.id)
@@ -115,17 +126,39 @@ ORDER BY score DESC
 """
 
 
-def search_chunks(question: str, workspace_id: str, top_k: int | None = None) -> list[dict]:
+@dataclass
+class Filters:
+    """Restrict retrieval to some documents. Empty fields mean no restriction."""
+
+    document_ids: list[str] | None = None
+    doc_roles: list[str] | None = None
+    file_types: list[str] | None = None
+    include_superseded: bool = True
+
+    def params(self) -> dict:
+        return {"docs": self.document_ids or None, "roles": self.doc_roles or None,
+                "types": self.file_types or None, "superseded": self.include_superseded}
+
+
+def search_chunks(question: str, workspace_id: str, top_k: int | None = None, filters: Filters | None = None,
+                  focus_documents: set[str] = frozenset()) -> list[dict]:
     settings = get_settings()
     top_k = top_k or settings.retrieval_top_k
     qv = get_provider().embed_query(question)
     with connection() as conn:
         rows = conn.execute(
             _SQL,
-            {"qv": to_vector(qv), "n": settings.retrieval_candidates, "kw": keyword_query(question) or "", "ws": workspace_id},
+            {"qv": to_vector(qv), "n": settings.retrieval_candidates, "kw": keyword_query(question) or "",
+             "ws": workspace_id, **(filters or Filters()).params()},
         ).fetchall()
 
     rows = [r for r in rows if r["similarity"] >= settings.min_similarity or r["keyword_hit"]]
+    for r in rows:
+        r["effective_status"] = "superseded" if r["superseded"] else r["status"]
+        r["rrf_score"] = r["score"]
+    rows = rerank(question, rows, settings.reranker, focus_documents)
+    for r in rows:
+        r["score"] = r["rerank_score"]
 
     selected: list[dict] = []
     per_doc: dict[str, int] = {}
@@ -180,12 +213,13 @@ def document_register(workspace_id: str, include_relations: bool = True) -> list
 
 
 def build_sources(
-    questions: list[str], workspace_id: str, top_k: int | None = None, include_facts: bool = True
+    questions: list[str], workspace_id: str, top_k: int | None = None, include_facts: bool = True,
+    filters: Filters | None = None, focus_documents: set[str] = frozenset(),
 ) -> list[Source]:
     """Retrieve chunks for one or more questions and number them as S1..Sn (+ facts F1..Fm)."""
     seen: dict[int, dict] = {}
     for question in questions:
-        for row in search_chunks(question, workspace_id, top_k):
+        for row in search_chunks(question, workspace_id, top_k, filters, focus_documents):
             if row["id"] not in seen or row["score"] > seen[row["id"]]["score"]:
                 seen[row["id"]] = row
     rows = sorted(seen.values(), key=lambda r: r["score"], reverse=True)

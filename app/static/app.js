@@ -109,7 +109,7 @@ function renderMarkdown(md) {
 document.addEventListener("click", (e) => {
   const id = e.target.dataset?.cite;
   if (!id) return;
-  const card = document.getElementById(`src-${id}`);
+  const card = e.target.closest(".memo")?.querySelector(`[data-src="${CSS.escape(id)}"]`);
   if (!card) return;
   card.scrollIntoView({ behavior: "smooth", block: "center" });
   card.classList.add("flash");
@@ -120,6 +120,7 @@ document.addEventListener("click", (e) => {
 
 async function loadDocuments() {
   const docs = await api("/api/documents");
+  renderRoleFilters(docs);
   $("#reindex-all").hidden = currentRole() === "viewer" || !docs.some((d) => d.has_original);
   const list = $("#documents");
   if (!docs.length) {
@@ -518,7 +519,7 @@ $("#analysis-run").addEventListener("click", async () => {
 
 function sourceCard(c) {
   return `
-    <div class="source" id="src-${esc(c.source_id)}">
+    <div class="source" data-src="${esc(c.source_id)}">
       <span class="source-id">${esc(c.source_id)}</span><span class="source-doc">${esc(c.document_title)}</span>
       <span class="source-loc">${STATUS_LABEL[c.status] || esc(c.status)} · ${esc(c.location)}</span>
       ${c.quote ? `<blockquote>${esc(c.quote)}</blockquote>` : ""}
@@ -538,10 +539,14 @@ function renderAnswer(a) {
     ? `<div class="notice gap"><h4>Not available in the documents</h4><ul>${a.information_gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></div>` : "";
   const warnings = a.warnings.map((w) => `<div class="notice warn">${esc(w)}</div>`).join("");
 
-  $("#answer").innerHTML = `
+  const turn = document.createElement("div");
+  turn.className = "turn";
+  turn.innerHTML = `
     <div class="memo">
       <div class="memo-main">
         <p class="memo-q">${esc(a.question)}</p>
+        ${a.standalone_question ? `<p class="understood">Understood as: ${esc(a.standalone_question)}</p>` : ""}
+        ${a.filters ? `<p class="understood">Filtered: ${esc(describeFilters(a.filters))}</p>` : ""}
         <div class="verdict"><span class="badge ${a.status}">${label}</span>
           ${a.applicable_document ? `<span>Applicable document: ${esc(a.applicable_document)}</span>` : ""}</div>
         <div class="prose">${renderMarkdown(a.answer)}</div>
@@ -555,21 +560,92 @@ function renderAnswer(a) {
         ${a.citations.map(sourceCard).join("") || '<p class="hint">No sources cited.</p>'}
       </aside>
     </div>`;
+  const thread = $("#answer");
+  thread.querySelector(".empty")?.remove();
+  thread.querySelector(".loading")?.remove();
+  thread.querySelectorAll(".turn").forEach((t) => t.classList.add("earlier"));
+  thread.appendChild(turn);
+  turn.scrollIntoView({ behavior: "smooth", block: "start" });
+  setConversation(a.conversation_id);
 }
+
+// ---------------------------------------------------------------- conversation and filters
+
+let conversationId = null;
+let conversationTurns = 0;
+
+function setConversation(id) {
+  if (id && id === conversationId) conversationTurns += 1;
+  else { conversationId = id; conversationTurns = id ? 1 : 0; }
+  $("#conversation-state").hidden = !conversationId;
+  $("#new-conversation").hidden = !conversationId;
+  $("#conversation-state").textContent = conversationId
+    ? `Conversation: ${conversationTurns} question${conversationTurns === 1 ? "" : "s"}. Follow-ups use the earlier answers.` : "";
+}
+
+function newConversation() {
+  setConversation(null);
+  $("#answer").innerHTML = '<div class="empty"><p>New conversation. Ask a question about the documents.</p></div>';
+}
+$("#new-conversation").addEventListener("click", newConversation);
+
+function currentFilters() {
+  const roles = [...document.querySelectorAll("#filter-roles input:checked")].map((i) => i.value);
+  const superseded = $("#filter-superseded").checked;
+  if (!roles.length && superseded) return null;
+  return { doc_roles: roles.length ? roles : null, include_superseded: superseded };
+}
+
+function describeFilters(f) {
+  const parts = [];
+  if (f.doc_roles && f.doc_roles.length) parts.push(f.doc_roles.map((r) => ROLE_LABEL[r] || r).join(", "));
+  if (f.include_superseded === false) parts.push("current versions only");
+  return parts.join(" · ") || "all documents";
+}
+
+function updateFilterSummary() {
+  const f = currentFilters();
+  $("#filter-summary").textContent = f ? `Search: ${describeFilters(f)}` : "Search all documents";
+}
+
+function renderRoleFilters(docs) {
+  const box = $("#filter-roles");
+  const checked = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
+  const roles = [...new Set(docs.map((d) => d.doc_role))].sort();
+  box.innerHTML = roles.map((r) => `<label class="check"><input type="checkbox" value="${esc(r)}" ${checked.has(r) ? "checked" : ""}> ${esc(ROLE_LABEL[r] || r)}</label>`).join("");
+  updateFilterSummary();
+}
+
+$("#filter-box").addEventListener("change", updateFilterSummary);
+$("#filter-clear").addEventListener("click", () => {
+  document.querySelectorAll("#filter-roles input").forEach((i) => { i.checked = false; });
+  $("#filter-superseded").checked = true;
+  updateFilterSummary();
+});
 
 async function ask(question) {
   const button = $("#ask-form button");
   busy(button, true, "Searching…");
-  $("#answer").innerHTML = '<div class="loading">Searching the documents and checking every citation</div>';
-  try { renderAnswer(await jsonPost("/api/ask", { question })); }
-  catch (err) { $("#answer").innerHTML = `<div class="notice warn">${esc(err.message)}</div>`; }
+  const thread = $("#answer");
+  thread.querySelector(".empty")?.remove();
+  thread.querySelectorAll(".notice.ask-error").forEach((n) => n.remove());
+  thread.insertAdjacentHTML("beforeend", '<div class="loading">Searching the documents and checking every citation</div>');
+  try {
+    const body = { question, conversation_id: conversationId };
+    const filters = currentFilters();
+    if (filters) body.filters = filters;
+    renderAnswer(await jsonPost("/api/ask", body));
+  } catch (err) {
+    thread.querySelector(".loading")?.remove();
+    thread.insertAdjacentHTML("beforeend", `<div class="notice warn ask-error">${esc(err.message)}</div>`);
+  }
   busy(button, false);
 }
 
 $("#ask-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("#question").value.trim();
-  if (q.length < 3) { $("#answer").innerHTML = '<div class="notice warn">Type a question of at least a few words.</div>'; return; }
+  if (q.length < 3) { $("#answer").insertAdjacentHTML("beforeend", '<div class="notice warn ask-error">Type a question of at least a few words.</div>'); return; }
   ask(q);
 });
 document.querySelectorAll(".suggestion[data-q]").forEach((s) => s.addEventListener("click", () => { $("#question").value = s.dataset.q; ask(s.dataset.q); }));
@@ -705,6 +781,7 @@ function enterWorkspace() {
   document.body.classList.toggle("readonly", role === "viewer");
   $("#member-form").hidden = role !== "owner";
   $("#answer").innerHTML = '<div class="empty"><p>Answers come only from the documents in this workspace\'s register.</p></div>';
+  setConversation(null);
   $("#report").hidden = true;
   $("#report-empty").hidden = false;
   currentReport = null;

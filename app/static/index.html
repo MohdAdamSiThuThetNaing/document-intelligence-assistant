@@ -118,6 +118,19 @@
         <input type="text" id="question" placeholder="Ask about budgets, schedules, changes, risks or people" autocomplete="off">
         <button type="submit" class="primary">Ask</button>
       </form>
+      <div class="ask-options">
+        <details class="filter" id="filter-box">
+          <summary id="filter-summary">Search all documents</summary>
+          <fieldset>
+            <legend>Document types</legend>
+            <div id="filter-roles" class="filter-roles"></div>
+            <label class="check"><input type="checkbox" id="filter-superseded" checked> Include superseded versions</label>
+            <button type="button" id="filter-clear" class="textlink">Clear filters</button>
+          </fieldset>
+        </details>
+        <span id="conversation-state" class="hint" hidden></span>
+        <button type="button" id="new-conversation" class="textlink" hidden>New conversation</button>
+      </div>
       <div class="suggestions" aria-label="Assessment questions">
         <button class="suggestion" data-q="What is the currently approved project budget?">What is the currently approved project budget?</button>
         <button class="suggestion" data-q="What is the revised project completion period?">What is the revised project completion period?</button>
@@ -127,7 +140,7 @@
       </div>
       <div id="answer" aria-live="polite">
         <div class="empty">
-          <p>Answers come only from the documents in the register. Each statement is cited, conflicting versions are flagged, and questions the documents can't answer are reported as not found.</p>
+          <p>Answers come only from the documents in the register. Each statement is cited, conflicting versions are flagged, and questions the documents can't answer are reported as not found. Follow-up questions ("and in the upside case?") continue the conversation.</p>
         </div>
       </div>
     </section>

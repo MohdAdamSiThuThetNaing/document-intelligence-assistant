@@ -286,3 +286,14 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 .stat { display: flex; align-items: baseline; gap: 10px; margin: 4px 0; }
 .stat-value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .stat-label { color: var(--muted); font-size: 13px; }
+
+/* Ask: filters and conversation */
+.ask-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 10px 0 4px; font-size: 13px; }
+.filter summary { cursor: pointer; color: var(--accent); }
+.filter fieldset { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--rule-soft); border-radius: 4px; background: var(--surface); }
+.filter legend { font-weight: 600; font-size: 13px; padding: 0 4px; }
+.filter-roles { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+.check { display: inline-flex; align-items: center; gap: 6px; }
+.understood { margin: -4px 0 8px; font-size: 13px; color: var(--muted); }
+.turn + .turn, .turn + .loading, .turn + .notice { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--rule); }
+.turn.earlier .evidence { opacity: .75; }

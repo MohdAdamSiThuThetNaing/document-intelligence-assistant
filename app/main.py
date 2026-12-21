@@ -25,7 +25,8 @@ from app.llm import LLMError
 from app.rag.answer import answer_question
 from app.analysis import get_analysis
 from app.finance.engine import finance_for_workspace
-from app.rag.retrieve import document_register
+from app.rag import conversation
+from app.rag.retrieve import Filters, document_register
 
 log = logging.getLogger("docintel")
 STATIC = Path(__file__).parent / "static"
@@ -45,8 +46,17 @@ app = FastAPI(title="AI Document Intelligence & Research Assistant", lifespan=li
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+class AskFilters(BaseModel):
+    document_ids: list[uuid.UUID] | None = None
+    doc_roles: list[str] | None = None
+    file_types: list[str] | None = None
+    include_superseded: bool = True
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
+    conversation_id: uuid.UUID | None = None
+    filters: AskFilters | None = None
 
 
 class ReportRequest(BaseModel):
@@ -312,7 +322,30 @@ def delete_document(document_id: str, ctx: Context = Editor):
 
 @app.post("/api/ask")
 def ask(body: AskRequest, ctx: Context = Viewer):
-    return answer_question(body.question, ctx.workspace_id)
+    filters = None
+    if body.filters:
+        f = body.filters
+        filters = Filters([str(d) for d in f.document_ids] if f.document_ids else None, f.doc_roles or None,
+                          f.file_types or None, f.include_superseded)
+    try:
+        return answer_question(body.question, ctx.workspace_id, ctx.user_id,
+                               str(body.conversation_id) if body.conversation_id else None, filters)
+    except conversation.ConversationNotFound:
+        raise HTTPException(404, "Conversation not found.") from None
+
+
+@app.get("/api/conversations")
+def conversations(ctx: Context = Viewer):
+    return conversation.list_conversations(ctx.workspace_id, ctx.user_id)
+
+
+@app.get("/api/conversations/{conversation_id}")
+def conversation_turns(conversation_id: uuid.UUID, ctx: Context = Viewer):
+    try:
+        turns = conversation.load(str(conversation_id), ctx.workspace_id, ctx.user_id)
+    except conversation.ConversationNotFound:
+        raise HTTPException(404, "Conversation not found.") from None
+    return {"id": str(conversation_id), "turns": turns}
 
 
 # --------------------------------------------------------------------------- reports

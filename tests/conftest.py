@@ -63,6 +63,18 @@ def fake_responder(task, prompt, schema):
             "facts": facts,
         }
 
+    if task == "rewrite":
+        previous = re.findall(r"^Q: (.+)$", prompt, re.M)[-1]
+        latest = prompt.rsplit("LATEST QUESTION:", 1)[1].strip()
+        return {"standalone_question": f"{previous} ({latest})"}
+
+    if task == "rerank":
+        question = prompt.split("PASSAGES:")[0].lower()
+        word = "budget" if "budget" in question else question.split()[-1]
+        ids = re.findall(r"^\[(P\d+)\]", prompt, re.M)
+        texts = re.split(r"^\[P\d+\].*$", prompt, flags=re.M)[1:]
+        return {"grades": [{"id": i, "relevance": 3 if word in t.lower() else 0} for i, t in zip(ids, texts)]}
+
     if task == "workspace_analysis":
         reg = dict(re.findall(r"^(D\d+): \"[^\"]*\" \| file: (\S+)", prompt, re.M))
         by_file = {f: rid for rid, f in reg.items()}

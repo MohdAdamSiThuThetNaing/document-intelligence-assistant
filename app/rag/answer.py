@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 from app.finance.sources import finance_sources
 from app.llm import get_provider
 from app.rag.grounding import Citation, check_citations, cited_ids, clean_markers
-from app.rag.retrieve import build_sources, document_register, format_register, format_sources
+from app.rag import conversation
+from app.rag.retrieve import Filters, build_sources, document_register, format_register, format_sources
 
 
 class ConflictValue(BaseModel):
@@ -68,15 +69,32 @@ Calculations:
 Style: concise, factual, plain business English."""
 
 
-def answer_question(question: str, workspace_id: str) -> dict:
+def answer_question(question: str, workspace_id: str, user_id: str | None = None,
+                    conversation_id: str | None = None, filters: Filters | None = None) -> dict:
+    """Answer a question, optionally as a follow-up in a conversation and within filters.
+
+    The turn is stored, so the response always carries the conversation id to continue with.
+    """
     question = question.strip()
-    sources = build_sources([question], workspace_id)
+    turns = conversation.load(conversation_id, workspace_id, user_id) if conversation_id else []
+    standalone = conversation.standalone(question, turns)
+    queries = list(dict.fromkeys([standalone, question]))
+    result = _answer(question, standalone, queries, workspace_id, turns, filters)
+    result["conversation_id"] = conversation.save_turn(workspace_id, user_id, conversation_id, question, standalone, result)
+    return result
+
+
+def _answer(question: str, standalone: str, queries: list[str], workspace_id: str, turns: list[dict],
+            filters: Filters | None) -> dict:
+    sources = build_sources(queries, workspace_id, filters=filters, focus_documents=conversation.focus_documents(turns))
     if sources:
-        sources += finance_sources(workspace_id, question, sources)
+        sources += finance_sources(workspace_id, standalone, sources)
     register = document_register(workspace_id)
+    meta = {"standalone_question": standalone if standalone != question else None,
+            "filters": vars(filters) if filters else None}
 
     if not sources:
-        return {
+        return {**meta,
             "question": question,
             "status": "not_found",
             "answer": "I could not find any information about this in the uploaded documents.",
@@ -88,10 +106,13 @@ def answer_question(question: str, workspace_id: str) -> dict:
             "warnings": ["No relevant passages passed the retrieval threshold."],
         }
 
+    history = (f"CONVERSATION SO FAR (context only, not evidence; cite only SOURCES):\n"
+               f"{conversation.history_text(turns)}\n\n") if turns else ""
+    asked = f"{question}\n(Understood as: {standalone})" if standalone != question else question
     prompt = (
         f"DOCUMENT REGISTER (precedence order):\n{format_register(register)}\n\n"
         f"SOURCES:\n{format_sources(sources)}\n\n"
-        f"QUESTION: {question}"
+        f"{history}QUESTION: {asked}"
     )
     result = get_provider().generate_json("answer", ANSWER_SYSTEM, prompt, AnswerModel)
 
@@ -129,6 +150,7 @@ def answer_question(question: str, workspace_id: str) -> dict:
         conflicts.append({**conflict, "values": values})
 
     return {
+        **meta,
         "question": question,
         "status": status,
         "answer": answer_text,

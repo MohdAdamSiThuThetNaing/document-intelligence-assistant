@@ -276,20 +276,42 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q["User question"] --> E1["Embed question"]
-    E1 --> R1["Vector search<br/>top 40 by cosine similarity"]
-    Q --> R2["Keyword search<br/>top 40 by full-text rank"]
+    Q["User question"] --> FU{"Follow-up in a<br/>conversation?"}
+    FU -->|Yes| RW["Rewrite as a standalone question<br/>from the last turns"]
+    FU -->|No| E1
+    RW --> E1["Embed question(s)"]
+    E1 --> R1["Vector search, top 40<br/>within the filters"]
+    Q --> R2["Keyword search, top 40<br/>within the filters"]
     R1 --> F["Reciprocal Rank Fusion"]
     R2 --> F
-    F --> T{"Relevant evidence?"}
+    F --> RR["Rerank: similarity, keywords, exact numbers/ids,<br/>section, authority, previous answer's documents"]
+    RR --> T{"Relevant evidence?"}
     T -->|No| NF["Not found<br/>(model is not called)"]
     T -->|Yes| D["Diversify: best passage from<br/>every matching document"]
-    D --> P["Prompt = document register (authority order)<br/>+ numbered sources S1..Sn and facts F1..Fm"]
+    D --> P["Prompt = register (authority order) + sources S1..Sn,<br/>facts F1..Fm, calculations C1..Cn + earlier turns"]
     P --> G["Gemini: JSON answer<br/>status, answer, citations + quotes,<br/>conflicts, information gaps"]
     G --> V{"Citation quotes<br/>found in cited sources?"}
-    V -->|Yes| OK["Answer with verified evidence,<br/>conflicts and gaps"]
+    V -->|Yes| OK["Answer with verified evidence,<br/>exact cell range or row per quote"]
     V -->|None verified| NF2["Downgraded to not found<br/>closest passages shown for review"]
 ```
+
+- **Metadata filters.** A question can be limited to document types, to particular documents
+  and to current versions only (excluding superseded ones). The filters are applied inside both
+  the vector and the keyword search, so the top candidates are filtered candidates rather than a
+  filtered top list.
+- **Reranking** (`RERANKER`). By default a transparent feature score reorders the candidates:
+  semantic similarity, overlap with the question's words, exact matches of numbers, years and ids
+  (`2024`, `R03`), a matching section heading, document authority (superseded versions lower) and,
+  in a conversation, the documents the previous answer relied on. It needs no extra model call.
+  `RERANKER=llm` lets the model grade each candidate 0-3 in one call and drops irrelevant ones;
+  `RERANKER=off` keeps the fused order.
+- **Conversations.** Each answer belongs to a conversation. A question that looks like a follow-up
+  ("and in the upside case?", "what about the risks?") is rewritten into a standalone question
+  from the last turns, both wordings are searched, and the last turns are given to the model as
+  context (never as evidence). The UI shows "Understood as: …" so the interpretation is visible.
+  Conversations are private to the user and the workspace.
+- **Exact citation range.** A passage covers several spreadsheet rows, but a citation shows the
+  row its quote comes from (`Forecast!C19:G19`, CSV `row 4`), found from the line the quote matches.
 
 ### 3.3 Report generation and conversational revision
 
@@ -400,6 +422,8 @@ Open http://localhost:8000. The database tables are created automatically on sta
 | `EMBEDDING_DIM`          | `768`                                    | Vector size                                     |
 | `DATABASE_URL`           | Docker database                          | PostgreSQL connection string                    |
 | `MIN_SIMILARITY`         | `0.35`                                   | Below this a passage is not treated as evidence |
+| `RERANKER` | `heuristic` | Passage reranking: `heuristic`, `llm` (one extra model call) or `off` |
+| `CONVERSATION_TURNS` | `3` | Earlier turns given to the model for a follow-up question |
 | `JWT_SECRET` | random per start | Signs login sessions. Set it so sessions survive a restart |
 | `JWT_EXPIRE_MINUTES` | `480` | How long a sign-in lasts |
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to stop new sign-ups |
@@ -567,7 +591,7 @@ fails, so it can run in CI.
 
 ### 8.2 Automated tests
 
-98 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
+106 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
 chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
 grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
 generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
@@ -586,7 +610,10 @@ a cancelled reindex leaving the old index intact, replacement with superseded hi
 role and workspace checks on every action. Finance tests cover operator precedence and functions,
 cross-sheet references, unsupported functions and circular references, the Excel check (including a
 mismatch), scenario-switch detection through linked cells, scenario recalculation, growth and CAGR
-with a missing value, and calculation sources reaching the answer prompt.
+with a missing value, and calculation sources reaching the answer prompt. Retrieval tests cover
+filters by type, document and superseded status, the reranking features, the LLM reranker dropping
+irrelevant passages, follow-up rewriting with conversation context, standalone questions not being
+rewritten, private conversations, and exact cell ranges and rows for quotes.
 
 They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
 
@@ -651,9 +678,11 @@ app/
     chunking.py        Structure-aware chunking
     pipeline.py        Profile + fact extraction, embeddings, storage
   rag/
-    retrieve.py        Hybrid retrieval, document register
+    retrieve.py        Hybrid retrieval with filters, document register
+    rerank.py          Heuristic and LLM reranking
+    conversation.py    Conversations and follow-up rewriting
     answer.py          Grounded answers, conflicts, gaps
-    grounding.py       Citation verification
+    grounding.py       Citation verification, exact cell range per quote
   reports.py           Report generation, revision, export
   analysis.py          Workspace analysis: relationships, conflicts, information gaps
   finance/formula.py   Excel formula parser and evaluator
@@ -666,7 +695,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (98 tests)
+tests/                 pytest suite (106 tests)
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -694,7 +723,9 @@ also need `X-Workspace-Id`.
 | POST   | `/api/documents/{id}/reindex`              | Reindex one document from its stored file    |
 | POST   | `/api/documents/reindex`                   | Reindex all documents                        |
 | GET    | `/api/documents/{id}/file`                 | Download the original file                   |
-| POST   | `/api/ask`                                 | `{"question": "..."}` → grounded answer      |
+| POST   | `/api/ask`                                 | `{"question", "conversation_id"?, "filters"?}` → grounded answer |
+| GET    | `/api/conversations`                       | The user's conversations in the workspace    |
+| GET    | `/api/conversations/{id}`                  | Turns of one conversation                    |
 | POST   | `/api/reports`                             | `{"request": "optional focus"}` → `202` report job |
 | POST   | `/api/reports/{id}/messages`               | `{"instruction": "..."}` → revised report    |
 | GET    | `/api/reports/{id}/export?format=docx\|md` | Download the report                          |

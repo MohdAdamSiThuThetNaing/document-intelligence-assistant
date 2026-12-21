@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     max_chunks_per_document: int = 4
     # Below this cosine similarity a chunk is not considered evidence at all.
     min_similarity: float = 0.35
+    # Reranking of retrieved passages: heuristic (default, no extra call) | llm | off
+    reranker: str = "heuristic"
+    # Earlier turns of a conversation given to the model as context for a follow-up question.
+    conversation_turns: int = 3
 
     # OCR: pages with fewer native-text characters than this are OCR'd.
     ocr_min_chars: int = 40
