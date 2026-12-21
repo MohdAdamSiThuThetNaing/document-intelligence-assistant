@@ -27,7 +27,9 @@ def check_citations(citations: list[dict], sources: list[Source]) -> list[dict]:
         source = by_id.get(c["source_id"].strip("[] "))
         if source is None:
             continue
-        haystack = source.text if source.kind == "chunk" else f"{source.extra['quote']} {source.text}"
+        # Passages and calculation results are checked against their text; facts also against their quote.
+        quote = source.extra.get("quote") if source.kind == "fact" else None
+        haystack = f"{quote} {source.text}" if quote else source.text
         checked.append(
             {
                 **source.to_dict(),

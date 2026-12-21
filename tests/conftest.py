@@ -99,6 +99,12 @@ def fake_responder(task, prompt, schema):
 
     if task == "answer":
         question = prompt.rsplit("QUESTION:", 1)[1].strip().lower()
+        if "downside" in question:
+            # Cite the finance engine's calculation source, as Gemini does for scenario questions.
+            calc = re.search(r"\[(C\d+)\][^\n]*\n(Finance engine[^\n]+)", prompt)
+            if calc:
+                return {"status": "answered", "answer": f"See the downside scenario [{calc.group(1)}].",
+                        "citations": [{"source_id": calc.group(1), "quote": calc.group(2)[:60]}]}
         if "hallucinate" in question:
             return {"status": "answered", "answer": "It is 5 million [S1].",
                     "citations": [{"source_id": "S1", "quote": "the budget is five million dollars exactly"}]}

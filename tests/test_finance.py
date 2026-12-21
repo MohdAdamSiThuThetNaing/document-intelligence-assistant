@@ -118,3 +118,19 @@ def test_finance_api_and_calculation_sources_in_answers(client, auth, tmp_path):
     client.post("/api/ask", json={"question": "What is the revenue forecast?"}, headers=auth)
     prompt = next(p for task, p in client.provider.calls[calls:] if task == "answer")
     assert "[C1]" in prompt and "Finance engine" in prompt and "formulas reproduce the values saved by Excel" in prompt
+
+
+def test_answer_citing_a_calculation_source_is_verified(client, auth, tmp_path):
+    """Regression: a citation of a C source (no stored quote) must be checked, not crash."""
+    from tests.conftest import upload
+    from tests.test_tabular import workbook_bytes
+
+    path = tmp_path / "Scenario_Model.xlsx"
+    path.write_bytes(workbook_bytes())
+    upload(client, auth, path)
+    response = client.post("/api/ask", json={"question": "What is revenue in the downside forecast?"}, headers=auth)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "answered"
+    calc = [c for c in body["citations"] if c["kind"] == "calc"]
+    assert calc and calc[0]["verified"] and calc[0]["source_id"].startswith("C")
