@@ -94,7 +94,7 @@ def report(tests: list[dict], seconds: float, code: int) -> str:
         "(no API key, no cost), so the results do not depend on Gemini. The fake model returns fixed "
         "responses, including deliberately invented quotes and charts, to prove that the verification "
         "code removes them. Answer quality with the real model is measured separately by the evaluation "
-        "harness (`eval/last_run_feasibility.md`).",
+        "harness (`scripts/evaluate.py`, README Section 8.1b).",
         "",
         "## By testing area",
         "",
