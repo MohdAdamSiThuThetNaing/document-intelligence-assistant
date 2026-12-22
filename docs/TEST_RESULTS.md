@@ -1,10 +1,10 @@
 # Automated test results
 
-Run on 22 December 2026 10:26 · Python 3.14.5 · Darwin arm64 · 40 s
+Run on 22 December 2026 10:39 · Python 3.14.5 · Darwin arm64 · 41 s
 
 **139 passed, 0 failed, 0 skipped** of 139 tests — all tests pass.
 
-The tests run against a real PostgreSQL + pgvector database with an **offline fake language model** (no API key, no cost), so the results do not depend on Gemini. The fake model returns fixed responses, including deliberately invented quotes and charts, to prove that the verification code removes them. Answer quality with the real model is measured separately by the evaluation harness (`eval/last_run_feasibility.md`).
+The tests run against a real PostgreSQL + pgvector database with an **offline fake language model** (no API key, no cost), so the results do not depend on Gemini. The fake model returns fixed responses, including deliberately invented quotes and charts, to prove that the verification code removes them. Answer quality with the real model is measured separately by the evaluation harness (`scripts/evaluate.py`, README Section 8.1b).
 
 ## By testing area
 
