@@ -24,9 +24,13 @@ def scenario_workbook() -> bytes:
     fc["A1"], fc["B1"], fc["C1"], fc["D1"] = "Year", 2029, 2030, 2031
     fc["A2"] = "Projected visits"
     fc["A3"] = "Operating surplus"
+    fc["A4"] = "Yield per visit"
+    fc["A5"] = "Cumulative operating surplus"
     for i, col in enumerate("BCD"):
         fc[f"{col}2"] = f"=CHOOSE(Inputs!$B$1,Inputs!$B$2,Inputs!$C$2,Inputs!$D$2)*(1+0.1*{i})"
         fc[f"{col}3"] = f"={col}2*10-500000"
+        fc[f"{col}4"] = 10
+        fc[f"{col}5"] = f"={col}3" if col == "B" else f"={chr(ord(col) - 1)}5+{col}3"
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
@@ -183,3 +187,28 @@ def test_pool_merge_keeps_ids():
     pool = reports.merge_pool([], [src("S1", "a"), src("S2", "b"), src("C1", "calc", "calc")])
     merged = reports.merge_pool(pool, [src("S1", "b"), src("S2", "new"), src("C1", "calc", "calc"), src("C2", "calc2", "calc")])
     assert [(s.source_id, s.text) for s in merged] == [("S1", "a"), ("S2", "b"), ("C1", "calc"), ("S3", "new"), ("C2", "calc2")]
+
+
+def test_visuals_once_and_totals_only_for_additive_rows(report):
+    sections = {s["key"]: s for s in report["content"]["sections"]}
+    shown = [v["id"] for s in report["content"]["sections"] for v in s["visuals"]]
+    assert len(shown) == len(set(shown))  # each chart or table appears once
+    assert sections["executive_summary"]["visuals"] == [] and sections["recommendations"]["visuals"] == []
+    assert not any(v["id"].startswith("line-") for v in sections["research"]["visuals"])  # owned by historical
+    assert any(v["id"].startswith("line-") for v in sections["historical"]["visuals"])
+    assert any(v["id"].startswith("scen-") for v in sections["scenarios"]["visuals"])
+    totals = next(v for v in sections["scenarios"]["visuals"] if v["id"].startswith("totals-"))
+    labels = [r[0] for r in totals["rows"]]
+    assert any(l.startswith("Projected visits") for l in labels) and any(l.startswith("Operating surplus") for l in labels)
+    assert not any(l.startswith(("Yield per visit", "Cumulative")) for l in labels)  # not summed
+    assert "###" not in sections["executive_summary"]["body"] and "**Purpose.**" in sections["executive_summary"]["body"]
+    assert all(isinstance(s["words"], int) and s["words"] > 0 for s in report["content"]["sections"])
+
+
+def test_edit_never_changes_visuals_of_other_sections(client, auth, report):
+    before = {s["key"]: s for s in report["content"]["sections"]}
+    _, after = revise(client, auth, report["id"], "Add a comparison chart", section="financial")
+    sections = {s["key"]: s for s in after["content"]["sections"]}
+    assert sections["scenarios"]["visuals"] == before["scenarios"]["visuals"]
+    shown = [v["id"] for s in after["content"]["sections"] for v in s["visuals"]]
+    assert len(shown) == len(set(shown))

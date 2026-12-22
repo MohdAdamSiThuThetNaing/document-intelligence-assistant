@@ -781,6 +781,8 @@ let latestVersion = null;
 let editScope = null;          // section key the next change is limited to
 let pendingReportJob = null;
 let pendingEditJob = null;
+let openSections = new Set(["executive_summary"]);  // the others start collapsed
+let openReportId = null;
 
 function barChart(labels, series, title) {
   // Grouped bars from zero; a missing value is no bar (never a zero bar).
@@ -835,9 +837,10 @@ function sectionHtml(s, n, r, editable) {
   const changed = r.version > 1 && s.changed_in === r.version;
   const cites = s.citations.length ? `<details class="section-sources"><summary>${s.citations.length} cited quote${s.citations.length > 1 ? "s" : ""}${s.citations.some((c) => !c.verified) ? ` · <span class="warn-inline">${s.citations.filter((c) => !c.verified).length} not matched word-for-word</span>` : ""}</summary>
     <ul>${s.citations.map((c) => `<li><span class="doc-ref">${esc(c.source_id)}</span> “${esc(c.quote)}” ${c.verified ? "" : '<span class="warn-inline">not matched</span>'}</li>`).join("")}</ul></details>` : "";
-  return `<section class="report-section" data-key="${s.key}" id="sec-${s.key}">
+  const open = openSections.has(s.key);
+  return `<section class="report-section ${open ? "" : "collapsed"}" data-key="${s.key}" id="sec-${s.key}">
     <header class="section-head">
-      <h2><span class="sec-num">${n}</span>${esc(s.title)}</h2>
+      <h2><button class="section-toggle" data-toggle="${s.key}" aria-expanded="${open}"><span class="chevron" aria-hidden="true">▸</span><span class="sec-num">${n}</span>${esc(s.title)}</button></h2>
       ${changed ? `<span class="pill changed">Changed in version ${r.version}</span>` : ""}
       ${editable ? `<span class="section-actions"><button class="textlink" data-scope="${s.key}">Ask to change</button><button class="textlink" data-edit="${s.key}">Edit text</button></span>` : ""}
     </header>
@@ -858,7 +861,7 @@ function referencesHtml(refs, n) {
     const text = x.url ? `${esc(x.text.replace(x.url, ""))}<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.url)}</a>` : esc(x.text);
     return `${head}<li data-src="${esc(x.source_id)}"><span class="doc-ref">${esc(x.source_id)}</span> ${text}</li>`;
   }).join("");
-  return `<section class="report-section"><header class="section-head"><h2><span class="sec-num">${n}</span>References</h2></header>${items}${refs.length ? "</ul>" : "<p class='hint'>No sources cited.</p>"}</section>`;
+  return `<section class="report-section" id="sec-references"><header class="section-head"><h2><span class="sec-num">${n}</span>References</h2></header>${items}${refs.length ? "</ul>" : "<p class='hint'>No sources cited.</p>"}</section>`;
 }
 
 function renderReport(r) {
@@ -883,8 +886,19 @@ function renderReport(r) {
   } else {
     r._counters = { figure: 0, table: 0 };
     const n = r.content.sections.length;
+    if (openReportId !== r.id) { openReportId = r.id; openSections = new Set(["executive_summary"]); }
+    // Sections changed in this version open by themselves.
+    r.content.sections.forEach((s) => { if (r.version > 1 && s.changed_in === r.version) openSections.add(s.key); });
+    const visualsOf = (s) => s.visuals.length + s.tables.length;
     $("#report-body").innerHTML = `<h1 class="report-title">${esc(r.content.title)}</h1>
       <p class="hint">Version ${r.version} · ${new Date(r.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</p>
+      <nav class="report-toc" aria-label="Contents">
+        <div class="toc-head"><strong>Contents</strong>
+          <span><button class="textlink" data-expand-all>Expand all</button> · <button class="textlink" data-collapse-all>Collapse all</button></span></div>
+        <ol>${r.content.sections.map((s) => `<li><a href="#sec-${s.key}" data-goto="${s.key}">${esc(s.title)}</a>
+          <span class="toc-meta">${s.words ? `${s.words} words` : ""}${visualsOf(s) ? ` · ${visualsOf(s)} chart${visualsOf(s) > 1 ? "s/tables" : "/table"}` : ""}${r.version > 1 && s.changed_in === r.version ? ' · <span class="toc-changed">changed</span>' : ""}</span></li>`).join("")}
+          <li><a href="#sec-references" data-goto="references">References</a></li></ol>
+      </nav>
       ${r.content.sections.map((s, i) => sectionHtml(s, i + 1, r, editable)).join("")}${referencesHtml(r.references, n + 1)}`;
   }
   if (r.messages) {
@@ -933,7 +947,35 @@ function setScope(key) {
 $("#revise-scope").addEventListener("click", (e) => { if ("clearScope" in e.target.dataset) setScope(null); });
 
 $("#report-body").addEventListener("click", async (e) => {
-  const t = e.target;
+  const t = e.target.closest("button, a") || e.target;
+  if (t.dataset.toggle) {
+    const key = t.dataset.toggle;
+    if (openSections.has(key)) openSections.delete(key); else openSections.add(key);
+    const el = $(`#sec-${key}`);
+    el.classList.toggle("collapsed", !openSections.has(key));
+    t.setAttribute("aria-expanded", String(openSections.has(key)));
+    return;
+  }
+  if ("expandAll" in t.dataset || "collapseAll" in t.dataset) {
+    openSections = "expandAll" in t.dataset ? new Set(reportData.content.sections.map((s) => s.key)) : new Set();
+    document.querySelectorAll("#report-body .report-section[data-key]").forEach((el) => {
+      el.classList.toggle("collapsed", !openSections.has(el.dataset.key));
+      el.querySelector(".section-toggle").setAttribute("aria-expanded", String(openSections.has(el.dataset.key)));
+    });
+    return;
+  }
+  if (t.dataset.goto) {
+    e.preventDefault();
+    const key = t.dataset.goto;
+    const el = $(`#sec-${key}`);
+    if (key !== "references" && !openSections.has(key)) {
+      openSections.add(key);
+      el.classList.remove("collapsed");
+      el.querySelector(".section-toggle").setAttribute("aria-expanded", "true");
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
   if (t.dataset.scope) { setScope(t.dataset.scope); return; }
   if (t.dataset.edit) {
     const key = t.dataset.edit;

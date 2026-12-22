@@ -37,53 +37,68 @@ class SectionSpec:
     brief: str
     queries: tuple[str, ...] = ()
     after_others: bool = False  # written from the other sections (summary, recommendations)
+    words: int = 300            # target length of the body
+    visuals: bool = True        # may show charts and tables
 
 
+# Each brief also says what belongs to another section, so the sections (written in parallel) do not
+# repeat each other.
 SECTIONS: tuple[SectionSpec, ...] = (
     SectionSpec("executive_summary", "Executive summary",
-                "For decision makers: what the project is, whether the evidence supports it, the key figures, "
-                "the main risks and the most important recommendations. 150 to 250 words.",
-                after_others=True),
+                "For decision makers, in two or three short paragraphs and at most four bullets, with no "
+                "subheadings: what the project is, whether the evidence supports it, the few key figures, the main "
+                "risks and the top recommendations.",
+                after_others=True, words=200, visuals=False),
     SectionSpec("background", "Project background and scope",
-                "The project, its location, objectives, components and scope, the approved budget and schedule, "
-                "and what changed from earlier versions of the documents (say which document applies).",
+                "The project, its location, objectives, components and scope, the approved budget (with its split by "
+                "component, once) and schedule, and what changed from earlier versions of the documents (say which "
+                "document applies). Do not use external data or visitor statistics here.",
                 ("project overview objectives location scope components", "approved budget cost and funding",
-                 "schedule completion date duration", "changes between the original proposal and the approved update")),
+                 "schedule completion date duration", "changes between the original proposal and the approved update"),
+                words=300),
     SectionSpec("research", "Research findings",
-                "What external research (E sources) shows about the region, population, visitors or the market, and "
-                "what it means for the project. Introduce external figures as 'According to external data from ...' and "
-                "never use them to replace a project figure. If there are no E sources, say that no external research has "
-                "been run and summarise the demand and market context given in the documents.",
-                ("market demand catchment population tourism context", "stakeholder consultation community feedback")),
+                "What external research (E sources) shows about the region, population or the market, and what it "
+                "means for the project, plus market and stakeholder context from the documents. Introduce external "
+                "figures as 'According to external data from ...' and never use them to replace a project figure. If "
+                "there are no E sources, say that no external research has been run. Do not repeat the historical "
+                "visitor figures: they belong to the historical visitor analysis.",
+                ("market demand catchment population tourism context", "stakeholder consultation community feedback"),
+                words=250),
     SectionSpec("historical", "Historical visitor analysis",
-                "Historical visitor numbers and spend: levels, year-on-year changes, growth rates and missing years, "
-                "taking every figure from the calculation results (C sources).",
-                ("historical visitor statistics visits by year", "visitor spend and nights by year")),
+                "Historical visitor numbers and spend: levels, growth rates and missing years, taking every figure "
+                "from the calculation results (C sources). Summarise the trend; the table carries the year-by-year "
+                "detail, so do not list every year-on-year change.",
+                ("historical visitor statistics visits by year", "visitor spend and nights by year"), words=250),
     SectionSpec("financial", "Financial feasibility analysis",
-                "Capital cost, funding, revenue, operating costs and the operating surplus or deficit, with the "
-                "assumptions behind them and their limitations. Every figure from C or document sources.",
+                "Capital cost and funding status, the revenue and operating cost assumptions behind the model, the "
+                "base case result, and the model's limitations. Every figure from C or document sources. Leave the "
+                "scenario-by-scenario comparison to the scenario comparisons section, and do not repeat the budget "
+                "split by component (it is in the background section).",
                 ("capital cost budget funding sources", "revenue operating costs assumptions financial model",
-                 "financial assumptions limitations")),
+                 "financial assumptions limitations"), words=300),
     SectionSpec("scenarios", "Scenario comparisons",
-                "Compare the downside, base and upside scenarios year by year and in total, using the calculation "
-                "results (C sources); say which case the model file was saved with and what drives the differences.",
-                ("scenario downside base upside assumptions",)),
+                "Compare the downside, base and upside scenarios using the calculation results (C sources): what "
+                "drives the differences, the totals, the range of outcomes and which case the model file was saved "
+                "with. The chart and the totals table carry the numbers: do not repeat them year by year.",
+                ("scenario downside base upside assumptions",), words=250),
     SectionSpec("risks", "Risk assessment",
                 "The key risks with likelihood and impact as stated in the documents, their mitigation, owners and "
-                "residual concerns. Put the risks in a table.",
-                ("project risks likelihood impact rating", "risk mitigation strategies owners")),
+                "residual concerns. Put the risks in one table and keep the text to what the table does not show.",
+                ("project risks likelihood impact rating", "risk mitigation strategies owners"), words=200),
     SectionSpec("technical", "Technical and compliance considerations",
                 "Technical requirements, standards, accessibility, planning and environmental approvals and other "
-                "compliance obligations, and what is still open.",
-                ("technical requirements standards specifications", "compliance planning approvals accessibility environmental")),
+                "compliance obligations, and what is still open. Use one table for the status of each control.",
+                ("technical requirements standards specifications", "compliance planning approvals accessibility environmental"),
+                words=200),
     SectionSpec("recommendations", "Recommendations",
                 "Actionable recommendations, each justified by cited evidence and by the sections above, including "
-                "decisions needed and information still to obtain.",
-                after_others=True),
+                "decisions needed and information still to obtain. A numbered list; no table that repeats the list.",
+                after_others=True, words=250, visuals=False),
 )
 SECTION_KEYS = [s.key for s in SECTIONS]
 SPEC = {s.key: s for s in SECTIONS}
 PREFIXES = ("S", "F", "C", "A", "E")
+MARKER_RE = re.compile(r"\[(?:[SFCAE]\d+)(?:\s*,\s*[SFCAE]\d+)*\]")
 
 
 # --------------------------------------------------------------------------- model I/O
@@ -133,7 +148,8 @@ Rules:
    <provider>" and never let them replace a project figure. A sources are the workspace document analysis.
 5. Choose charts and tables only from the catalogue, by id. Do not describe numbers a chart shows unless a
    source states them.
-6. Write for a business audience: clear, specific and concise. Do not invent names, dates, numbers or risks."""
+6. Write for a business audience: clear, specific and concise. Say each thing once; do not restate what
+   a chart, a table or another section already shows. Do not invent names, dates, numbers or risks."""
 
 EDIT_SYSTEM = SECTION_SYSTEM + """
 You are revising this section following the user's request. Return the complete updated section. Keep
@@ -266,11 +282,11 @@ def build_catalogue(workspace_id: str, pool: list[Source]) -> dict[str, dict]:
                     "note": f"Recalculated from the workbook formulas, cells {row['ref']}.", "filename": r["filename"],
                     "source_id": cite_for(r["document_id"]),
                 }
-            if multi:
+            if any(additive(r["label"]) for r in multi):
                 tid = f"totals-{short}"
                 columns = ["Row"] + [run["scenario"] for run in runs]
                 rows = []
-                for row in multi:
+                for row in (r for r in multi if additive(r["label"])):
                     line = [f"{row['label']} ({row['ref']})"]
                     for run in runs:
                         match = next((x for x in run["rows"] if x["ref"] == row["ref"]), None)
@@ -279,10 +295,22 @@ def build_catalogue(workspace_id: str, pool: list[Source]) -> dict[str, dict]:
                     rows.append(line)
                 catalogue[tid] = {
                     "id": tid, "kind": "table", "title": f"{r['title']}: totals over all years by scenario",
-                    "columns": columns, "rows": rows, "note": "Sum of the yearly values calculated by the finance engine.",
+                    "columns": columns, "rows": rows,
+                    "note": "Sum of the yearly values calculated by the finance engine. Rates, prices, multipliers and "
+                            "cumulative rows are not summed and are left out.",
                     "filename": r["filename"], "source_id": cite_for(r["document_id"]),
                 }
     return catalogue
+
+
+NOT_ADDITIVE = re.compile(r"\bper\b|multiplier|\brate\b|ratio|yield|%|percent|average|\bavg\b|cumulative|"
+                          r"\bprice\b|index|margin|share|factor|growth", re.I)
+
+
+def additive(label: str) -> bool:
+    """Whether summing a row over the years means something (visits, revenue, costs: yes; a price per
+    visit, a multiplier, a percentage or a running total: no)."""
+    return not NOT_ADDITIVE.search(str(label))
 
 
 def _slug(text: str) -> str:
@@ -338,6 +366,34 @@ def _resolve_visuals(picks: list[dict], catalogue: dict[str, dict], key: str, ke
     return out
 
 
+def dedupe_visuals(sections: list[dict], edited: set[str] | None = None) -> list[dict]:
+    """Each chart or table appears once in the report.
+
+    On generation, a visual belongs to the section of its family (data-table charts to the historical
+    analysis, workbook charts and totals to the scenario comparisons), else to the first section that
+    shows it. On an edit, sections that were not asked to change keep everything they show, and an
+    edited section drops a visual another section already shows."""
+    owner: dict[str, str] = {}
+    if edited is None:
+        for s in sections:
+            for v in s["visuals"]:
+                if any(v["id"].startswith(p) for p in FAMILY.get(s["key"], ())):
+                    owner.setdefault(v["id"], s["key"])
+    else:
+        for s in sections:
+            if s["key"] not in edited:
+                for v in s["visuals"]:
+                    owner.setdefault(v["id"], s["key"])
+    for s in sections:
+        for v in s["visuals"]:
+            owner.setdefault(v["id"], s["key"])
+    for s in sections:
+        if edited is not None and s["key"] not in edited:
+            continue
+        s["visuals"] = [v for v in s["visuals"] if owner[v["id"]] == s["key"]]
+    return sections
+
+
 # --------------------------------------------------------------------------- writing sections
 
 
@@ -355,16 +411,29 @@ def _finish_section(spec: SectionSpec, out: dict, pool: list[Source], catalogue:
                     keep_visuals: list[dict] | None = None) -> dict:
     known = {s.source_id for s in pool}
     body = out.get("body", "").strip()
+    if spec.key == "executive_summary":
+        # A summary has no subheadings: a heading line becomes a bold lead-in of the next paragraph.
+        body = re.sub(r"^#{1,6}\s*(.+?)\s*$", r"**\1.**", body, flags=re.M)
+    if not spec.visuals:
+        out = {**out, "visuals": []}
     unknown = sorted(cited_ids(body) - known)
     return {
         "key": spec.key, "title": spec.title, "body": body,
         "citations": check_citations(out.get("citations", []), pool),
-        "visuals": _resolve_visuals(out.get("visuals", []), catalogue, spec.key, keep_visuals),
+        "visuals": _resolve_visuals(out.get("visuals", []), catalogue, spec.key, keep_visuals) if spec.visuals else [],
         "tables": out.get("tables", []),
         "gaps": out.get("gaps", []),
         "unknown_refs": unknown,
+        "words": len(MARKER_RE.sub("", body).split()),
         "changed_in": version,
     }
+
+
+def _limits(spec: SectionSpec) -> str:
+    rule = f"Length: at most {spec.words} words of body text (markers do not count)."
+    if not spec.visuals:
+        rule += " Choose no charts or tables from the catalogue."
+    return rule + " Do not write a text table that repeats a catalogue table."
 
 
 def write_section(spec: SectionSpec, workspace_id: str, pool: list[Source], catalogue: dict,
@@ -372,7 +441,8 @@ def write_section(spec: SectionSpec, workspace_id: str, pool: list[Source], cata
     focus = f"\nThe user asked the report to focus on: {request}" if request else ""
     others = f"\n\nTHE OTHER SECTIONS (already written; build on them, do not repeat them):\n{_others(written, spec.key)}" if spec.after_others else ""
     prompt = (f"{_context(workspace_id, pool, catalogue)}{others}\n\n"
-              f"WRITE THE SECTION '{spec.title}' (key {spec.key}). What it must cover: {spec.brief}{focus}")
+              f"WRITE THE SECTION '{spec.title}' (key {spec.key}). What it must cover: {spec.brief}{focus}\n"
+              f"{_limits(spec)}")
     out = get_provider().generate_json("report_section", SECTION_SYSTEM, prompt, SectionOut)
     return out, out.get("report_title")
 
@@ -409,7 +479,7 @@ def generate_report(workspace_id: str, user_id: str | None = None, request: str 
         title = title or maybe_title
 
     content = {"format": FORMAT, "title": (title or "Feasibility assessment").strip()[:200], "request": request,
-               "sections": [written[k] for k in SECTION_KEYS]}
+               "sections": dedupe_visuals([written[k] for k in SECTION_KEYS])}
     progress(97, "Saving version 1")
     report_id = str(uuid.uuid4())
     sources = _source_payload(pool)
@@ -498,12 +568,13 @@ def revise_report(report_id: str, instruction: str, workspace_id: str, user_id: 
                  "tables": old["tables"], "gaps": old["gaps"]}
         prompt = (f"{_context(workspace_id, pool, catalogue)}\n\nTHE OTHER SECTIONS (read only):\n{_others(list(sections.values()), key)}\n\n"
                   f"CURRENT SECTION '{old['title']}' (key {key}), JSON:\n{dumps(plain)}\n\n"
-                  f"What this section must cover: {SPEC[key].brief}\n\nUSER REQUEST: {instruction}")
+                  f"What this section must cover: {SPEC[key].brief}\n{_limits(SPEC[key])} The user's request overrides "
+                  f"the length limit if it asks for more detail.\n\nUSER REQUEST: {instruction}")
         out = get_provider().generate_json("report_section_edit", EDIT_SYSTEM, prompt, SectionEdit)
         sections[key] = _finish_section(SPEC[key], out, pool, catalogue, 0, keep_visuals=old["visuals"])
         replies.append(f"{SPEC[key].title}: {out.get('reply', 'updated').strip()}")
 
-    new_content = {**content, "sections": [sections[k] for k in SECTION_KEYS]}
+    new_content = {**content, "sections": dedupe_visuals([sections[k] for k in SECTION_KEYS], edited=set(targets))}
     unchanged = len(SECTION_KEYS) - len(targets)
     reply = " ".join(replies) + f" The other {unchanged} sections are unchanged." if unchanged else " ".join(replies)
     progress(95, "Saving the new version")

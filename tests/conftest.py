@@ -177,6 +177,14 @@ def fake_responder(task, prompt, schema):
             out["report_title"] = "Riverside Community Health Hub - Feasibility assessment"
         if key == "scenarios" and visual:
             out["visuals"] = [{"id": visual.group(1), "chart_type": None}, {"id": "invented-chart"}]
+        # Models repeat charts in neighbouring sections and add charts to the summary: the code removes them.
+        line = re.search(r"^- (line-\S+) \(", prompt, re.M)
+        if key in ("financial", "executive_summary") and visual:
+            out["visuals"] = [{"id": visual.group(1)}]
+        if key == "research" and line:
+            out["visuals"] = [{"id": line.group(1)}]
+        if key == "executive_summary":
+            out["body"] = "### Purpose\n" + out["body"]
         if task == "report_section_edit":
             request = prompt.rsplit("USER REQUEST:", 1)[1].strip()
             out["body"] = f"Revised for: {request} [{sid}]."
