@@ -1,6 +1,6 @@
 # Automated test results
 
-Run on 22 December 2026 10:15 · Python 3.13.18 · Linux x86_64 · 95 s
+Run on 22 December 2026 10:26 · Python 3.14.5 · Darwin arm64 · 40 s
 
 **139 passed, 0 failed, 0 skipped** of 139 tests — all tests pass.
 
