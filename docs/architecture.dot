@@ -1,0 +1,61 @@
+// Technical architecture of the Document Intelligence and Research Assistant.
+// Render: dot -Tsvg docs/architecture.dot -o docs/architecture.svg && dot -Tpng -Gdpi=150 docs/architecture.dot -o docs/architecture.png
+digraph architecture {
+  rankdir=TB;
+  graph [fontname="Helvetica", fontsize=12, nodesep=0.3, ranksep=0.5, pad=0.35, compound=true, newrank=true];
+  node  [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10.5, color="#8a94a6", fillcolor="#f4f6fa", margin="0.16,0.07", width=2.4];
+  edge  [color="#6b7280", arrowsize=0.7, fontname="Helvetica", fontsize=9.5];
+
+  user [label="Business user (browser)", fillcolor="#ffffff"];
+  ui   [label="Web UI · HTML / CSS / JS\nAsk · Business report · Financials · Document analysis · Research · Processing", fillcolor="#ffffff", width=6.5];
+  user -> ui;
+
+  subgraph cluster_api {
+    label="FastAPI application"; color="#93c5fd"; style="rounded"; fontname="Helvetica-Bold";
+    jobsq  [label="Background jobs (PostgreSQL queue)\nprogress · logs · cancel · retry\nheartbeat recovery after a crash"];
+    auth   [label="Security layer\nJWT sign-in · roles (viewer / editor / owner)\nworkspace isolation · upload validation\nprompt-injection rules · secrets in .env"];
+    router [label="Question router\npicks the evidence a question needs:\ndocuments · calculations (C)\nanalysis (A) · external research (E)"];
+    {rank=same; jobsq; auth; router}
+    auth -> router [label=" questions"];
+    jobsq -> auth [label=" uploads, reports,\n edits, research", dir=back];
+  }
+  ui -> auth [label=" REST / JSON"];
+
+  subgraph cluster_agents {
+    label="Specialised functions (agents)"; color="#c4b5fd"; style="rounded"; fontname="Helvetica-Bold";
+    ingest   [label="Document processing\nPDF · scanned PDF (Tesseract OCR)\nDOCX · XLSX · CSV · tables\nclassification + facts, quotes verified"];
+    analysis [label="Document analysis\nversions · supersession\nconflicts · missing information"];
+    rag      [label="Retrieval + answering\nhybrid vector + keyword (RRF)\nfilters · reranking · follow-ups\ncitation verification"];
+    finance  [label="Finance engine (deterministic)\nExcel formula evaluator · scenarios\ngrowth · CAGR · missing data\nchecked against Excel's saved values"];
+    research [label="Research agent\nplan → find ABS dataset → fetch\n→ findings with verified quotes"];
+    report   [label="Report agent\n9 sections from one evidence pool\nscoped edits · versions · PDF + Word"];
+    {rank=same; ingest; analysis; rag}
+    edge [style=invis]; ingest -> analysis -> rag; edge [style=solid];
+    {rank=same; finance; research; report}
+    ingest -> analysis [label=" after upload", style=dotted];
+    ingest -> finance [style=invis];
+    analysis -> research [style=invis];
+    rag -> report [style=invis];
+  }
+  router -> rag;
+  jobsq -> ingest [lhead=cluster_agents];
+
+  subgraph cluster_bottom {
+    style=invis;
+    subgraph cluster_models {
+      label="Model routing by task"; color="#fcd34d"; style="rounded"; fontname="Helvetica-Bold";
+      fast   [label="Fast model\nrewrite · rerank · dataset choice · edit plan", fillcolor="#fff7e0"];
+      std    [label="Chat model\nanswers · document profiles", fillcolor="#fff7e0"];
+      reason [label="Reasoning model\nreports · analysis · research", fillcolor="#fff7e0"];
+    }
+    gemini [label="Google Gemini API\nembeddings + JSON generation\nretry · fallback models", fillcolor="#fff1d6", color="#b7791f"];
+    abs    [label="ABS Data API + allow-listed\ngovernment and tourism sites\n(HTTPS only, no private addresses)", fillcolor="#ede9fe", color="#6d28d9"];
+    db     [label="PostgreSQL + pgvector\ndocuments · original files · chunks (HNSW + GIN)\nfacts · relations · analysis · jobs + logs\nconversations · research · reports + versions", shape=cylinder, fillcolor="#e7f6ee", color="#157347", width=3.6];
+  }
+  report -> fast [ltail=cluster_agents, lhead=cluster_models, label=" model calls"];
+  reason -> gemini [ltail=cluster_models];
+  research -> abs;
+  finance -> db [ltail=cluster_agents, label=" read / write"];
+  {rank=same; db; abs; fast; std; reason; gemini}
+  edge [style=invis]; db -> abs -> fast; reason -> gemini;
+}

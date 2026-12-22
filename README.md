@@ -1,31 +1,44 @@
-# AI Document Intelligence & Research Assistant
+# AI Document Intelligence, Research and Report Generation Platform
 
-A web application that lets users **upload project documents**, **extract their information**
-(including OCR for scanned pages), **ask questions answered only from those documents** with
-source references, and **generate evidence-based business reports** that can be revised through
-a conversational interface.
+A web application that turns a set of project documents into **verified answers, research and a
+professional feasibility report**. It reads PDF (including scanned pages, by OCR), Word, Excel and
+CSV files; works out which document is current, where documents conflict and what is missing;
+recalculates spreadsheets with a deterministic finance engine; researches official statistics
+(Australian Bureau of Statistics) kept separate from the project's own figures; answers questions
+with citations down to the page, section, cell range or data row; and writes a nine-section
+feasibility assessment with charts and tables that can be edited section by section, versioned
+and downloaded as PDF or Word.
 
-Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot technical assessment.
+Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot technical assignments.
+The second assignment extends the Document Intelligence Assistant of the first (demo of the first
+version: https://youtu.be/349MQXlqb5E) with the fictional Regional Sports and Visitor Precinct
+documents (Toowoomba, Queensland).
 
-## **Demo video:** https://youtu.be/349MQXlqb5E
+**Demo video (second assignment):** _link added after recording_ · **Architecture:**
+[`docs/architecture.png`](docs/architecture.png) · **Test results:** [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md)
+· **Generated report:** [`docs/report/`](docs/report/)
 
 ## Contents
 
-1. [Assessment requirements and where they are met](#1-assessment-requirements-and-where-they-are-met)
-2. [System architecture](#2-system-architecture)
-3. [Processing pipeline](#3-processing-pipeline)
-4. [How the five test questions are answered](#4-how-the-five-test-questions-are-answered)
+1. [Assignment requirements and where they are met](#1-assessment-requirements-and-where-they-are-met)
+2. [System architecture and database schema](#2-system-architecture)
+3. [Processing pipelines](#3-processing-pipeline)
+4. [Practical scenario: the precinct feasibility assessment](#4-practical-scenario-the-precinct-feasibility-assessment)
 5. [Setup and running locally](#5-setup-and-running-locally)
-6. [Using the application](#6-using-the-application)
+6. [Using the application and demo script](#6-using-the-application)
 7. [Technical decisions](#7-technical-decisions)
 8. [Testing and evaluation](#8-testing-and-evaluation)
 9. [Known limitations](#9-known-limitations)
-10. [Proposed future improvements](#10-proposed-future-improvements)
+10. [Outstanding work and recommended improvements](#10-outstanding-work-and-recommended-improvements)
 11. [Project structure and API](#11-project-structure-and-api)
 
 ---
 
 ## 1. Assessment requirements and where they are met
+
+Each requirement of the brief is listed with where it is implemented. Production reliability
+(background jobs, retries, recovery, logging) is in [Section 5, Background jobs](#background-jobs) and
+security in [Section 5, Security model](#security-model).
 
 ### 1.1 Document processing
 
@@ -75,66 +88,92 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Suggested questions | Built from the workspace, with no model call and no fixed list: a stated budget or delivery period, a supersedes relation, a conflict, a workbook scenario switch, a data-table series, a risk register, research findings, an open gap. New documents bring new suggestions | `app/suggestions.py` |
 | Export | PDF (reportlab) and Word (python-docx) with a cover page, contents, numbered sections, figures (matplotlib), tables with source captions and grouped references; also Markdown. Any version can be exported | `app/report_export.py` |
 
-### 1.4 Submission requirements
+### 1.4 Deliverables
 
-| Item                                      | Where                                                                                                |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Source code                               | This repository                                                                                      |
-| Working application / run instructions    | [Section 5](#5-setup-and-running-locally)                                                            |
-| README with setup and architecture        | This file                                                                                            |
-| Processing pipeline diagram               | [Section 3](#3-processing-pipeline) and `docs/pipeline.png`                                          |
-| Screen recording                          | Submitted separately (demo script in [Section 6](#6-using-the-application))                          |
-| Known limitations and future improvements | [Sections 9 and 10](#9-known-limitations)                                                            |
-| Evidence that the test questions pass     | Evaluation harness, [Section 8.1](#81-evaluation-harness-answer-quality-on-the-assessment-documents) |
+| Deliverable | Where |
+| --- | --- |
+| Updated GitHub repository with complete source code | This repository (`feature/research-platform` branch) |
+| Working application, reproducible locally | [Section 5](#5-setup-and-running-locally) (Docker or macOS) |
+| Technical architecture diagram | [Section 2](#2-system-architecture), `docs/architecture.png` / `.svg` (source `docs/architecture.dot`) |
+| README with installation and configuration | [Section 5](#5-setup-and-running-locally) and the configuration table |
+| Database schema and processing pipelines | [Section 2](#database-schema) (tables), [Section 3](#3-processing-pipeline) (pipelines), `app/schema.sql` |
+| PDF and Word versions of the feasibility report | `docs/report/` (generated by the application from the eight documents) |
+| Automated testing results | `docs/TEST_RESULTS.md` (all automated tests by testing area) and `eval/last_run_feasibility.md` (answer quality with Gemini) |
+| Short demonstration video | Link at the top of this file; script in [Section 6](#demo-script-screen-recording) |
+| Known limitations, outstanding work, recommended improvements | [Sections 9 and 10](#9-known-limitations) |
+
+**Nothing is hardcoded for these documents.** The application contains no expected answers,
+figures, document names or report text: section structure and instructions are generic, every
+number comes from the documents or the finance engine, charts come from whatever spreadsheets are
+uploaded, and suggested questions are built from the workspace's content. The answer keys used to
+*evaluate* the system (`eval/*.json`) are read only by the evaluation script, never by the app.
 
 ---
 
-| Screen recording | [Demo video](https://youtu.be/349MQXlqb5E) (demo script in [Section 6](#6-using-the-application)) |
-
 ## 2. System architecture
 
+![Technical architecture](docs/architecture.png)
+
+A request enters through the **security layer** (sign-in, role, workspace). Questions go to the
+**question router**, which decides which evidence the answer needs; long work (uploads, reports,
+report edits, research, reindexing, the document analysis) is queued as a **background job** in
+PostgreSQL and picked up by a worker, with progress, logs, cancellation, retries and recovery.
+Each **specialised function** does one job and hands verified results to the next: document
+processing feeds the analysis; retrieval, the finance engine, the analysis and the research agent
+feed answers and reports. Every model call names its task and is **routed** to a fast, standard or
+reasoning model. Everything is stored in one PostgreSQL + pgvector database.
+
+| Layer | Technology | Why |
+| --- | --- | --- |
+| Web server and API | Python, FastAPI | Typed request/response models, automatic API docs at `/docs` |
+| Database and queue | PostgreSQL + pgvector | Documents, vectors, facts, jobs and reports in one transactional store; SQL filters and vector search together; `FOR UPDATE SKIP LOCKED` job queue without extra infrastructure |
+| PDF / OCR | PyMuPDF, Tesseract | Text layer, layout and tables; OCR for scanned pages with table layout rebuilt from word positions; local and free |
+| Word, Excel, CSV | python-docx, openpyxl, csv | Headings and tables in order; cells with formulas and cached values; delimiter and encoding detection |
+| Finance engine | Own formula evaluator (Python) | Recalculates the workbook's formulas, scenarios and growth in code; checked against Excel's saved values |
+| Embeddings and model | Gemini (`gemini-embedding-001`, Flash models) | Good quality on the free tier; structured JSON validated with Pydantic; retry and fallback |
+| External research | ABS Data API (SDMX) + allow-listed sites | Official statistics, free, no key |
+| Reports | reportlab, python-docx, matplotlib | PDF and Word exports with charts drawn from the stored numbers |
+| UI | Plain HTML/CSS/JavaScript | No build step, easy to run and review |
+
+### Database schema
+
+All tables are created by `app/schema.sql` at start-up (idempotent). Every row of document data
+carries a `workspace_id`, and every query filters on it.
+
+| Table | Contents |
+| --- | --- |
+| `users`, `workspaces`, `memberships` | Accounts (bcrypt password hashes), workspaces and each member's role (viewer / editor / owner) |
+| `documents` | File name, type, hash, title, role, approval status, version label, date, summary, pages, OCR pages, structured spreadsheet/CSV data, supersession |
+| `document_files` | The original uploaded file (for download, reindexing and replacement) |
+| `chunks` | Passage text, pages, section, cell range, 768-d embedding (HNSW index), full-text vector (GIN index) |
+| `facts` | Extracted key facts: field, value, verbatim quote, page, section, cell range |
+| `document_relations` | Supersedes / amends / references links between documents, with the quote that shows it |
+| `workspace_analysis` | Conflicts between documents and missing information, with verified quotes |
+| `conversations`, `conversation_turns` | Follow-up questions and the answers they build on (private to the user) |
+| `jobs`, `job_events` | Background jobs (kind, status, progress, stage, attempts, heartbeat, result, error) and their log |
+| `research_runs`, `external_sources` | Research plans, findings and logs; external data and pages with URL and retrieval time |
+| `reports`, `report_versions`, `report_messages` | Latest report, every version (content, evidence pool, request, changed sections) and the edit conversation |
+
 ```mermaid
-flowchart LR
-    U["User (browser)"] --> UI["Web UI<br/>HTML / CSS / JS"]
-    UI -->|REST / JSON| API["FastAPI application"]
-
-    subgraph App["Python application"]
-        API --> ING["Ingestion<br/>extract · normalise · chunk · profile"]
-        API --> RAG["RAG<br/>retrieve · answer · verify"]
-        API --> REP["Reports<br/>generate · revise · export"]
-        ING --> LLM["LLM provider layer"]
-        RAG --> LLM
-        REP --> LLM
-        ING --> OCR["Tesseract OCR"]
-    end
-
-    LLM -->|embeddings + JSON generation| GEM["Google Gemini API"]
-    ING --> DB[("PostgreSQL + pgvector")]
-    RAG --> DB
-    REP --> DB
+erDiagram
+    workspaces ||--o{ memberships : has
+    users ||--o{ memberships : has
+    workspaces ||--o{ documents : owns
+    documents ||--o| document_files : "original file"
+    documents ||--o{ chunks : "split into"
+    documents ||--o{ facts : states
+    documents ||--o{ document_relations : "supersedes / references"
+    workspaces ||--o| workspace_analysis : "conflicts and gaps"
+    workspaces ||--o{ jobs : runs
+    jobs ||--o{ job_events : logs
+    workspaces ||--o{ conversations : has
+    conversations ||--o{ conversation_turns : has
+    workspaces ||--o{ research_runs : runs
+    research_runs ||--o{ external_sources : finds
+    workspaces ||--o{ reports : has
+    reports ||--o{ report_versions : keeps
+    reports ||--o{ report_messages : "edit chat"
 ```
-
-| Layer              | Technology                             | Why                                                                                                                                           |
-| ------------------ | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web server and API | Python, FastAPI                        | Typed request/response models, automatic API docs at `/docs`                                                                                  |
-| Database           | PostgreSQL + pgvector                  | Documents, vectors, facts and reports in one transactional store; SQL filters and vector search together (same approach as Supabase/pgvector) |
-| PDF extraction     | PyMuPDF                                | Text layer, layout blocks and table detection per page                                                                                        |
-| OCR                | Tesseract                              | Open source, runs locally, no paid service                                                                                                    |
-| Word extraction    | python-docx                            | Paragraphs, heading styles and tables in document order                                                                                       |
-| Embeddings         | `gemini-embedding-001`, 768 dimensions | Good retrieval quality, free tier                                                                                                             |
-| Language model     | Gemini Flash with fallback models      | Structured JSON output validated with Pydantic                                                                                                |
-| UI                 | Plain HTML/CSS/JavaScript              | No build step, easy to run and review                                                                                                         |
-
-**Database tables**
-
-| Table             | Contents                                                                                      |
-| ----------------- | --------------------------------------------------------------------------------------------- |
-| `documents`       | File name, type, title, role, approval status, version, date, summary, page count, OCR pages  |
-| `chunks`          | Passage text, page range, section, 768-d embedding (HNSW index), full-text vector (GIN index) |
-| `facts`           | Field, value, verbatim quote, page, section                                                   |
-| `reports`         | Latest version of each report: sections JSON, evidence pool and version number                |
-| `report_versions` | Every version: content, evidence pool, the request and the sections it changed                |
-| `report_messages` | Conversation history for each report                                                          |
 
 ---
 
@@ -358,28 +397,26 @@ sequenceDiagram
 
 ---
 
-## 4. How the five test questions are answered
+## 4. Practical scenario: the precinct feasibility assessment
 
-The test documents are **Document A** (original proposal, Word), **Document B** (approved project
-update, scanned PDF) and **Document C** (risk register, PDF).
+The eight fictional documents describe a Regional Sports and Visitor Precinct in Toowoomba: a
+project brief, an original proposal, a revised (scanned) approval, a financial model (Excel), a
+historical visitor dataset (CSV), a risk register, stakeholder consultation notes and a
+technical/compliance checklist. This is what the system does with them, without any of it being
+written into the code:
 
-| Question                                                            | Expected answer (from the documents)                                                                                                                | How the system gets there                                                                                                                                                                                     |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| What is the currently approved project budget?                      | **AUD 120,000** (Document B); the proposal's AUD 100,000 is superseded                                                                              | Retrieves the budget from A and B. The register ranks B (approved, 10 Dec 2026, "formally supersedes" A) above A (draft proposal), so the answer gives AUD 120,000 and shows AUD 100,000 in a conflict panel. |
-| What is the revised project completion period?                      | **Eight months** (Document B); was six months                                                                                                       | Same version logic. The cited passage comes from the scanned Document B, read by OCR.                                                                                                                         |
-| What changed between the original proposal and the approved update? | Budget AUD 100,000 → 120,000; period six → eight months; stakeholder consultation is now mandatory                                                  | Per-document diversity guarantees passages from both A and B; each change is listed with both values and sources.                                                                                             |
-| What are the key project risks and mitigation strategies?           | R-01 delayed stakeholder responses → start consultation early and follow up; R-02 incomplete economic data → verify data and flag gaps (Document C) | Risk sections of the register are kept intact as chunks (headings such as "R-01" start a chunk), so each risk is retrieved with its impact and mitigation.                                                    |
-| Who is the assigned project manager?                                | **Not stated in any of the three documents**                                                                                                        | No passage supports a name, so the answer is "not available in the documents" instead of a guess. The evaluation harness checks this.                                                                         |
+| Situation in the documents | How the system handles it |
+| --- | --- |
+| The original proposal (AUD 42 million, 24 months) is replaced by a revised approval (AUD 48 million, 30 months), and the approval is a scanned PDF | OCR reads the scan; the profile marks it approved; the analysis records that it **supersedes** the proposal (with the quote), so the register ranks it first. Answers give AUD 48 million and 30 months and show the earlier values as a **conflict** with both sources |
+| The financial model has a scenario switch (`Forecast!C5`, 1 low / 2 base / 3 high) | The finance engine finds the switch through `CHOOSE()`, recalculates every formula for each scenario and checks the saved case against Excel's values (69 of 69 match). Answers and reports cite these results (C sources) with cell ranges, e.g. downside surplus 740,000 to 1,316,000 per year |
+| Historical visits 2022–2026, with average spend for 2024 missing | Growth and CAGR are calculated in code (total visits 8.82%); the missing value is shown as missing, never as zero, and growth is not computed across the gap |
+| No project manager, risk owners or funding package is named | Reported as not available (the analysis lists them as gaps); nothing is invented |
+| External context is needed | The research agent plans questions from the documents, finds the ABS dataset (e.g. ERP by LGA), fetches Toowoomba's population and states it as "According to external data from the ABS", separate from the fictional project data |
+| A feasibility assessment is needed | The report agent writes nine sections from one evidence pool, with the engine's scenario chart and totals table, the visitor chart and table, a risk table and a compliance table; 69 of 69 quotes verified in the latest run |
+| Binu adds or revises documents during the review | Each upload is processed and analysed again; answers, suggestions, catalogue charts and report edits ("Update the financial analysis using the latest spreadsheet") use the new evidence; a replaced document keeps its history |
 
-**Conflicts, versions and missing information** are handled in three ways:
-
-- **Recognising conflicting information**: the model returns a `conflicts` list (value + source for
-  each document) and the UI shows a "Documents disagree" panel.
-- **Identifying the applicable version**: the document register (approved first, then newest) is
-  computed in code from metadata extracted at upload and given to the model; the answer names the
-  applicable document.
-- **Acknowledging unavailable information**: `not_found` / `partially_answered` status and an
-  information-gaps list; answers whose citations cannot be verified are downgraded.
+The first assignment's three test documents (Riverside Community Health Hub) remain in `samples/`
+for the automated tests, and their answer key in `eval/assessment_cases.json`.
 
 ---
 
@@ -509,14 +546,27 @@ Owners can add registered colleagues as viewers, editors or owners under "Worksp
 **Processing.** Uploads and reports appear in the "Processing" panel with a progress bar and the
 current step. Each job can be cancelled while it runs, retried if it failed, and its log opened.
 
-**Left panel, document register.** Add the three documents. Each card shows its authority rank
-(D1 = highest), approval status, type, date, whether OCR was used, and the number of indexed
-passages and key facts. "Key facts" shows the extracted facts with their page/section.
+**Left panel, document register.** Add the documents (PDF, Word, Excel, CSV). Each card shows its
+authority rank (D1 = highest), approval status, type, date, whether OCR was used, the spreadsheet
+or data summary, and the number of indexed passages and key facts. "Key facts" shows the extracted
+facts; "Original", "Replace", "Reindex" and "Remove" manage the document.
 
-**Ask the documents.** Type a question or click one of the five assessment questions. The answer
-shows its status, the applicable document, any conflict between documents, information that is
-not available, and an evidence panel with the verified quote for each citation. Clicking a
-citation marker (`S1`) highlights its evidence, and "Show full passage" opens the whole source passage.
+**Ask the documents.** Type a question or click a suggested question (built from this workspace's
+content; hover to see why it is suggested). The answer shows how it was answered (documents,
+calculations, analysis, external research and the model used), its status, the applicable
+document, any conflict between documents, information that is not available, and an evidence panel
+with the verified quote for each citation, including cell ranges for spreadsheets. Follow-up
+questions use the earlier answers. "Search all documents" filters by document type, superseded
+versions and external research.
+
+**Financials.** The finance engine's results: formula check against Excel, each scenario
+recalculated, and growth with missing values marked.
+
+**Document analysis.** Versions and supersession, conflicts between documents and missing
+information, each with its quote.
+
+**Research.** Run research to gather official statistics for the project; add a page from an
+allowed site. Findings and sources are labelled External.
 
 **Business report.** Generate the feasibility report (optionally with a focus). Each section has
 "Ask to change" (limits the next request to that section) and "Edit text". Ask for changes in the
@@ -525,13 +575,25 @@ citation marker (`S1`) highlights its evidence, and "Show full passage" opens th
 
 ### Demo script (screen recording)
 
-1. Upload Document A, B and C; point out that B is read with OCR and ranked D1 as approved.
-2. Open "Key facts" on Document B.
-3. Ask the five assessment questions; show the conflict panel and the evidence quotes.
-4. Ask a question the documents cannot answer (e.g. "What is the insurance policy number?") to show "not found".
-5. Generate a report with the "Proposal vs approved update" focus.
-6. Request a change ("Add a finding comparing the original and approved budget") and show version 2.
-7. Download the Word file.
+About eight minutes. Start with a new workspace and the eight documents in a folder.
+
+1. **Architecture (1 min).** Show `docs/architecture.png`: security layer, router, background jobs,
+   specialised functions, model routing, one database.
+2. **Upload (1 min).** Drop all eight files. Show the Processing panel (progress, stages, log) and
+   the register: the scanned approval read by OCR and ranked D1, the workbook ("2 sheets, 69
+   formulas"), the CSV ("1 blank cell").
+3. **Document analysis (45 s).** Supersession of the proposal, the budget and schedule conflicts,
+   missing information, each with its quote.
+4. **Ask (1.5 min).** Click the suggested questions: the approved budget (conflict panel, sources),
+   the downside surplus by year (C source with cell range, "figures match"), a follow-up such as
+   "And in the upside case?", and "Who is the assigned project manager?" (not available).
+5. **Financials (30 s).** Scenario recalculation and the CAGR table with the missing year.
+6. **Research (45 s).** Run research: plan, ABS dataset, findings labelled External, research log.
+7. **Report (2 min).** Generate the feasibility report: contents, executive summary, scenario chart
+   and totals, risk table, references. Request "Rewrite the executive summary for senior
+   management": only that section changes (version 2). Open version 1, then download PDF and Word.
+8. **Close (30 s).** Show `docs/TEST_RESULTS.md` and mention workspace isolation, roles and the
+   offline test suite.
 
 ---
 
@@ -556,6 +618,18 @@ citation marker (`S1`) highlights its evidence, and "Show full passage" opens th
   models are tried; permanent errors fail fast with a clear message.
 - **Provider abstraction.** All AI calls go through one interface (`app/llm.py`), so a local model
   (e.g. Ollama) can be added without changing the pipeline. Tests use an offline fake provider.
+- **Calculations in code, not in the model.** The finance engine evaluates the workbook's own
+  formulas and the model only cites its results (C sources), so an answer or report cannot contain
+  a figure the engine did not calculate unless it is quoted from a document.
+- **A router instead of one big prompt.** Each question gets only the evidence it needs, which keeps
+  prompts small and makes it visible ("Answered with: Documents + Calculations") why a source was used.
+- **Specialised functions over many agents.** Each step (processing, analysis, retrieval, finance,
+  research, report) is a plain function with a typed input and a verified output, run as a job when
+  it is long. This is easier to test and recover than free-running agents.
+- **Reports as sections with versions.** Editing rewrites only the sections a request is about and
+  copies the rest byte for byte; every version is kept, so nothing an editor approved can change silently.
+- **Free and approved services only.** Gemini on the free tier, the ABS Data API, local OCR; web search
+  grounding (possibly billed) is off unless explicitly enabled.
 
 ---
 
@@ -608,88 +682,105 @@ reported) and **refusal** (unavailable information acknowledged). The script pri
 and saves `eval/last_run.md` and `eval/last_run.json`. It returns a non-zero exit code if any case
 fails, so it can run in CI.
 
+### 8.1b Evaluation on the eight precinct documents
+
+`eval/feasibility_cases.json` holds eleven cases written by hand from the eight documents: approved
+budget and delivery period (with the conflict), current baseline, allowance by component, downside
+surplus by year and upside total (must cite a verified **calculation** source), visits CAGR, the
+missing 2024 spend, the unnamed project manager, funding status and an unanswerable question.
+
+```bash
+export EVAL_PASSWORD='choose-a-password'
+python scripts/evaluate.py --cases eval/feasibility_cases.json --register --upload /path/to/the/eight/documents
+```
+
+The run uploads the documents (PDF, DOCX, XLSX, CSV), waits for processing and the document
+analysis, asks every question and writes `eval/last_run_feasibility.md` with each check and answer.
+Each case costs one or two Gemini calls.
+
 ### 8.2 Automated tests
 
-106 tests cover extraction (Word headings and tables, OCR on a scanned PDF, native PDF tables),
-chunking, quote verification, upload and duplicate handling, fact filtering, authority ranking,
-grounded answers with conflicts, downgrading of unsupported answers, the no-evidence path, report
-generation, revision and export, Gemini retry/fallback, and the evaluation scoring logic.
-Security tests cover sign-in, workspace isolation, roles and upload validation. Job tests cover
-progress and logs, cancelling waiting and running jobs, automatic retry, giving up after the last
-attempt, manual retry, and recovery of a job interrupted by a crash. Spreadsheet tests (on
-workbooks generated in the test, not the assessment files) cover header and group detection,
-cell ranges, formulas with and without calculated values, percentages, CSV delimiters and
-encodings, missing values, and citations by cell range. OCR layout tests cover table cells,
-headings and paragraphs from word boxes and a generated scanned table. A dependency test checks
-that every package the app imports is listed in `requirements.txt`. Analysis tests check that
-supersession changes the ranking, that relationships, conflict values and gaps with invented quotes
-are dropped, that removing a document re-runs the analysis, and that analyses are workspace-isolated.
-Lifecycle tests cover original-file download, in-place reindex, reindex-all with skipped documents,
-a cancelled reindex leaving the old index intact, replacement with superseded history, delete, and
-role and workspace checks on every action. Finance tests cover operator precedence and functions,
-cross-sheet references, unsupported functions and circular references, the Excel check (including a
-mismatch), scenario-switch detection through linked cells, scenario recalculation, growth and CAGR
-with a missing value, and calculation sources reaching the answer prompt. Retrieval tests cover
-filters by type, document and superseded status, the reranking features, the LLM reranker dropping
-irrelevant passages, follow-up rewriting with conversation context, standalone questions not being
-rewritten, private conversations, and exact cell ranges and rows for quotes.
+The automated suite covers every testing area of the assignment. It uses a real PostgreSQL +
+pgvector database and an **offline fake language model**, so it needs no API key and costs
+nothing; the fake model deliberately returns invented quotes, charts and findings so that the
+tests prove the verification code removes them.
 
-They use a real PostgreSQL + pgvector database and an **offline fake LLM**, so they need no API key.
+| Area | What the tests check (examples) |
+| --- | --- |
+| OCR and document ingestion | Word headings and tables, OCR of a scanned PDF and of a scanned table, native PDF tables, spreadsheets (headers, groups, formulas with and without cached values, percentages), CSV delimiters, encodings and missing values, upload validation, duplicates |
+| Retrieval and citation accuracy | Hybrid retrieval, filters, reranking, follow-up rewriting, quote verification, exact cell ranges and rows, calculation quotes checked figure by figure |
+| Conflicting document resolution | Supersession changes the ranking, conflicting values with both sources, invented relationships and conflicts dropped |
+| Financial calculations | Formula evaluator (precedence, functions, cross-sheet references, errors, circular references), Excel check, scenario detection and recalculation, growth and CAGR with a missing value, totals only for additive rows |
+| Missing information | Not-found path without a model call, unsupported answers downgraded, gaps with invented quotes dropped, missing values never filled |
+| Workspace isolation and security | Sign-in, roles on every action, other workspaces get 404 (documents, answers, reports, versions, exports, research), upload validation, safe fetching (HTTPS, allow-list, no private addresses, redirects checked) |
+| Error handling and recovery | Job retries, cancellation, giving up, manual retry, recovery after a crash, Gemini retry and fallback, an unclear report edit failing without a new version |
+| Report generation and editing | All nine sections, engine charts and tables only, each chart once, edits that change only the requested section, hand edits, versions and restore, PDF and Word exports |
+| Research and agents | ABS parsing (structure, codes, SDMX-JSON, newest-first data), findings without a verified quote dropped, external sources kept out of project questions, question and model routing |
+
+**Results:** `docs/TEST_RESULTS.md` lists every test under its area with the result of the last
+run. To run the tests and regenerate it:
 
 ```bash
 pip install -r requirements-dev.txt
 createdb docintel_test && psql docintel_test -c "CREATE EXTENSION vector;"
-TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
+export TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test
+python scripts/test_report.py        # runs pytest and writes docs/TEST_RESULTS.md
 ```
 
-`samples/` contains fictional test documents in the same three formats (created by
-`scripts/make_samples.py`) with deliberately conflicting values.
+`samples/` contains fictional test documents (created by `scripts/make_samples.py`) with
+deliberately conflicting values; the precinct-style workbook and CSV used by the report tests are
+generated inside the tests.
 
 ---
 
 ## 9. Known limitations
 
-- Document status and dates are extracted by the model; if a document does not state its approval
-  status, ranking falls back to "unknown" and the document date.
-- Word files have no fixed pages, so their references use section headings instead of page numbers.
-- Spreadsheet layout is detected by simple rules (header rows, label rows, blank rows end a table).
-  Unusual layouts (several tables side by side, pivot tables, charts) are read row by row and may
-  lose some column context. Old `.xls` and macro workbooks are not accepted.
-- OCR uses Tesseract with English. Simple scanned tables are rebuilt from word positions, but
-  tables with merged cells, multi-line cells or no clear column gaps, and handwriting, are not
-  reliably extracted. The OCR confidence is per page, not per value.
-- The quote check tolerates OCR noise (≥85% word match); it can occasionally accept a near-quote or
-  reject a correct but paraphrased quote. Both cases are flagged in the UI.
-- By default the job worker runs inside the web server and handles one job at a time. For more
-  throughput run extra `python -m app.worker` processes. An interrupted job restarts from its first
-  step, after `JOB_STALE_SECONDS`.
-- Accounts use email and password only: no single sign-on, email verification or password reset yet.
-- Extracted facts sent to the model are limited to documents found by retrieval; large collections
-  would need finer filtering.
-- External research uses the ABS Data API, which covers population, prices, labour and similar
-  statistics but not, for example, visitor numbers by venue. Tourism Research Australia and
-  Queensland pages can be added by URL, but are read as page text, not as data. Dataset choice
-  and place matching are by name, so an unusual place name may find no data; the research log
-  says when this happens. The live ABS service is checked with `scripts/check_research.py`; the
-  test suite uses recorded responses.
-- The report's edit planner is a model call: an ambiguous request ("make it nicer") is refused
-  rather than guessed, and a request may occasionally pick a neighbouring section; "Ask to change"
-  on a section removes the guess. Charts are limited to what the finance engine can calculate from
-  the spreadsheets and data tables (no charts of external data yet). The PDF uses the standard
-  Helvetica font, so non-Latin text is not supported in the PDF (Word export supports it).
-- The evaluation set is small (seven questions on three documents); it shows the behaviour on the
-  assessment documents but is not a statistically meaningful benchmark.
+- **Model-dependent steps.** Document status, dates and facts are extracted by the model (every
+  fact needs a verified quote, but a status the document does not state falls back to "unknown").
+  The report's edit planner is also a model call: an unclear request is refused rather than
+  guessed, and "Ask to change" on a section removes the guess.
+- **Quote checks.** Quotes must match the source (≥85% word match, for OCR noise); a calculation
+  quote may be reworded only if every figure in it is in the engine's result. A correct paraphrase
+  of a document can still be flagged as unverified; it is shown, not hidden.
+- **Spreadsheets.** Layout is detected by rules (header rows, label rows, blank rows end a table);
+  several tables side by side, pivot tables and charts lose some context. Old `.xls` and macro
+  workbooks are not accepted. The formula engine supports the common functions; an unsupported
+  function is reported for that cell, never guessed.
+- **OCR.** Tesseract with English; simple scanned tables are rebuilt from word positions, but merged
+  or multi-line cells and handwriting are not reliable. Confidence is per page.
+- **External research.** The ABS Data API covers population, prices, labour and similar
+  statistics, not visitor numbers by venue; tourism pages can be added by URL but are read as text.
+  Dataset choice and place matching are by name. Web search grounding is off by default because it
+  can be billed.
+- **Reports.** Charts come only from the finance engine (spreadsheets and data tables), not from
+  external data. Section length limits are instructions to the model, measured but not enforced by
+  rewriting. The PDF uses Helvetica, so non-Latin text needs the Word export.
+- **Scale and operations.** One worker inside the web server by default (more with
+  `python -m app.worker`); an interrupted job restarts from its first step. Polling, not streaming,
+  for progress. Accounts use email and password only (no SSO, email verification or password reset).
+- **Evaluation.** Eleven precinct cases and seven first-assignment cases show the behaviour on these
+  documents; they are not a statistically meaningful benchmark.
 
-## 10. Proposed future improvements
+## 10. Outstanding work and recommended improvements
 
-1. **Larger evaluation set**: more questions and documents, retrieval recall@k and an LLM-judged
-   faithfulness score, run automatically in CI.
-2. **Live progress stream** (Server-Sent Events) instead of polling, and job priorities.
-3. **Cloud layout OCR** (e.g. Azure Document Intelligence) as an option for complex scanned tables and per-value confidence.
-4. **Reranking** retrieved passages with a cross-encoder or LLM reranker.
-5. **Single sign-on and row-level security** (Entra ID + PostgreSQL RLS as a second layer behind the workspace checks).
-6. **Manual version links**: let users confirm or correct the relationships the analysis finds.
-7. **Original page viewer**: show the rendered PDF page next to each citation; stream answers as they are generated.
+**Outstanding work (not finished in the timeframe)**
+
+1. Deployment to a hosted environment (the app runs locally with Docker or on macOS).
+2. Charts of external data and of document tables (only finance-engine data is charted now).
+3. A larger evaluation set run in CI, with retrieval recall@k and a model-judged faithfulness score.
+
+**Recommended improvements**
+
+1. **Streaming**: Server-Sent Events for job progress and answers instead of polling.
+2. **Layout OCR service** (e.g. Azure Document Intelligence) as an option for complex scanned tables
+   and per-value confidence.
+3. **Single sign-on and row-level security** (Entra ID; PostgreSQL RLS as a second layer).
+4. **User-confirmed relationships**: let users confirm or correct the supersession and conflict
+   links the analysis proposes.
+5. **Source viewer**: show the rendered PDF page or spreadsheet range next to each citation.
+6. **Research providers**: Tourism Research Australia and Queensland open data as structured data
+   sources; scheduled refresh of external data with change alerts.
+7. **Cost controls**: per-workspace model budgets and caching of embeddings and research results.
 8. **Local model option** (Ollama) for fully offline or sensitive deployments.
 
 ---
@@ -731,8 +822,11 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (137 tests)
+tests/                 pytest suite (139 tests)
 scripts/check_research.py  Live check of the ABS Data API from your machine
+scripts/test_report.py     Runs the tests and writes docs/TEST_RESULTS.md by testing area
+scripts/evaluate.py        Evaluation harness (answer keys in eval/)
+docs/                      Architecture and pipeline diagrams, test results, generated report
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
 eval/                  Answer key and latest evaluation results
@@ -798,6 +892,13 @@ this project faster and to a higher standard.
 | Testing and debugging  | Tested with the real assessment documents; reported errors from my machine         | Wrote the automated tests; diagnosed setup and runtime issues (pgvector version, Gemini 503 errors) and added retry/fallback |
 | User interface         | Defined how it should look for a professional demo and asked for improvements      | Designed and built the web interface                                                                                         |
 | Documentation          | Reviewed the content against the assessment                                        | Drafted this README and the workflow diagrams                                                                                |
+
+For the second assignment I worked the same way: I split the brief into twelve steps (security, jobs,
+spreadsheets, OCR layout, analysis, document lifecycle, finance engine, retrieval, research and
+routing, reports, interface, testing and documentation), applied and reviewed each change on my own
+machine, and tested it with the eight documents and the real Gemini and ABS services. Problems I
+found that way, such as differences between the live ABS API and its documentation, a report that
+was too long, and scenario totals that summed rates and multipliers, were fixed and covered by tests.
 
 I am responsible for the final result: I ran and tested the application end to end, and I can
 explain the architecture, the technical decisions, the prompts and the safeguards against

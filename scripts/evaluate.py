@@ -4,6 +4,7 @@ Usage:
     python scripts/evaluate.py                       # app at http://localhost:8000
     python scripts/evaluate.py --upload ./my_docs    # upload documents first (duplicates skipped)
     python scripts/evaluate.py --base-url http://localhost:8000 --cases eval/assessment_cases.json
+    python scripts/evaluate.py --cases eval/feasibility_cases.json --register --upload /path/to/eight/documents
 
 Each case checks:
   status      the answer status is one of the expected ones (answered / partially / not_found)
@@ -55,10 +56,16 @@ def check_case(case: dict, answer: dict) -> list[tuple[str, bool, str]]:
         found = any(o.lower() in text for o in options)
         checks.append(("content", found, f"one of {options}"))
 
-    cited_titles = [c.get("document_title") or "" for c in answer.get("citations", [])]
+    # A document is matched by its title (extracted by the model) or its file name.
+    cited = [f"{c.get('document_title') or ''} {c.get('filename') or ''}" for c in answer.get("citations", [])]
     for title in case.get("must_cite", []):
-        ok = any(title.lower() in t.lower() for t in cited_titles)
+        ok = any(title.lower() in t.lower() for t in cited)
         checks.append(("sources", ok, f"cites '{title}'"))
+    for kind in case.get("must_cite_kind", []):
+        ok = any(c.get("kind") == kind and c.get("verified") for c in answer.get("citations", []))
+        checks.append(("calculation" if kind == "calc" else "sources", ok, f"cites a verified '{kind}' source"))
+    for item in case.get("must_not_contain", []):
+        checks.append(("no invention", item.lower() not in text, f"does not contain '{item}'"))
 
     if case.get("require_verified_citation"):
         verified = [c for c in answer.get("citations", []) if c.get("verified")]
@@ -106,6 +113,15 @@ def sign_in(base_url: str, email: str, password: str, register: bool) -> str:
 def ask(base_url: str, question: str) -> dict:
     body = json.dumps({"question": question}).encode()
     return _request(f"{base_url}/api/ask", body, {"Content-Type": "application/json"})
+
+
+def wait_for_jobs(base_url: str, timeout: float = 900) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        jobs = _request(f"{base_url}/api/jobs")
+        if not any(j["status"] in ("queued", "running") for j in jobs):
+            return
+        time.sleep(3)
 
 
 def upload(base_url: str, path: Path, timeout: float = 600) -> str:
@@ -182,12 +198,16 @@ def to_markdown(summary: dict) -> str:
         f"Run at {summary['run_at']}: **{summary['cases_passed']}/{summary['cases_total']} cases passed**, "
         f"{summary['checks_passed']}/{summary['checks_total']} individual checks passed.",
         "",
-        "| Case | Result | Status | Failed checks |",
-        "|---|---|---|---|",
+        "| Case | Question | Result | Status | Checks | Failed checks |",
+        "|---|---|---|---|---|---|",
     ]
     for r in summary["results"]:
         failed = "; ".join(f"{c['check']}: {c['detail']}" for c in r["checks"] if not c["passed"]) or "-"
-        lines.append(f"| {r['id']} | {'Pass' if r['passed'] else 'Fail'} | {r['status']} | {failed} |")
+        kinds = ", ".join(sorted({c["check"] for c in r["checks"]}))
+        lines.append(f"| {r['id']} | {r['question']} | {'Pass' if r['passed'] else 'Fail'} | {r['status']} | {kinds} | {failed} |")
+    lines += ["", "## Answers", ""]
+    for r in summary["results"]:
+        lines += [f"**{r['id']}** ({r['status']}, {r['seconds']} s): {(r['answer'] or r['error'] or '').strip()}", ""]
     return "\n".join(lines) + "\n"
 
 
@@ -208,16 +228,18 @@ def main() -> int:
 
     if args.upload:
         for path in sorted(args.upload.iterdir()):
-            if path.suffix.lower() in {".pdf", ".docx"}:
+            if path.suffix.lower() in {".pdf", ".docx", ".xlsx", ".csv"}:
                 print(f"{path.name}: {upload(base_url, path)}")
+        wait_for_jobs(base_url)  # the document analysis (versions, conflicts, gaps) runs after uploads
 
     summary = run(base_url, args.cases, args.delay)
     out = ROOT / "eval"
-    (out / "last_run.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
-    (out / "last_run.md").write_text(to_markdown(summary))
+    stem = "last_run" if args.cases.stem == "assessment_cases" else f"last_run_{args.cases.stem.removesuffix('_cases')}"
+    (out / f"{stem}.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
+    (out / f"{stem}.md").write_text(to_markdown(summary))
     print(
         f"\nScore: {summary['cases_passed']}/{summary['cases_total']} cases, "
-        f"{summary['checks_passed']}/{summary['checks_total']} checks. Saved eval/last_run.md"
+        f"{summary['checks_passed']}/{summary['checks_total']} checks. Saved eval/{stem}.md"
     )
     return 0 if summary["cases_passed"] == summary["cases_total"] else 1
 

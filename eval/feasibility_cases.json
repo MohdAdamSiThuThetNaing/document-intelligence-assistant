@@ -1,0 +1,89 @@
+{
+  "description": "Answer key for the eight fictional documents of the Regional Sports and Visitor Precinct (Toowoomba). Written by hand from the documents for evaluation only: the application never reads this file. Text checks are case-insensitive; 'any_of' passes if at least one option appears. A document is matched by title or file name.",
+  "cases": [
+    {
+      "id": "approved_budget",
+      "question": "What is the currently approved project budget?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["48 million", "48,000,000", "AUD 48m", "$48 million"]}, {"any_of": ["42 million", "42,000,000"]}],
+      "must_cite": ["Revised_Project_Approval"],
+      "expect_conflict": true,
+      "require_verified_citation": true
+    },
+    {
+      "id": "delivery_period",
+      "question": "What is the approved delivery period?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["30 months", "30-month", "thirty months"]}, {"any_of": ["24 months", "24-month", "twenty-four"]}],
+      "must_cite": ["Revised_Project_Approval"],
+      "expect_conflict": true,
+      "require_verified_citation": true
+    },
+    {
+      "id": "current_baseline",
+      "question": "Which document sets the current planning baseline, and which document does it supersede?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["revised project approval", "revised approval"]}, {"any_of": ["original development proposal", "original proposal"]}],
+      "must_cite": ["Revised_Project_Approval"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "allowance_by_component",
+      "question": "How is the approved capital allowance split between the precinct components?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["24 million", "24,000,000", "AUD 24"]}, {"any_of": ["stadium"]}, {"any_of": ["indoor sports"]}],
+      "require_verified_citation": true
+    },
+    {
+      "id": "downside_surplus_by_year",
+      "question": "What is the operating surplus under the downside scenario for each year?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["740,000", "740000"]}, {"any_of": ["1,316,000", "1316000"]}],
+      "must_cite_kind": ["calc"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "upside_total_surplus",
+      "question": "What is the total operating surplus over the five years in the upside scenario?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["9,460,000", "9460000", "9.46 million"]}],
+      "must_cite_kind": ["calc"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "visits_cagr",
+      "question": "What is the compound annual growth rate of total visits from 2022 to 2026?",
+      "expect_status": ["answered"],
+      "must_contain": [{"any_of": ["8.82%", "8.82 %", "8.8%"]}],
+      "must_cite_kind": ["calc"],
+      "require_verified_citation": true
+    },
+    {
+      "id": "missing_2024_spend",
+      "question": "What was the average visitor spend in 2024?",
+      "expect_status": ["not_found", "partially_answered", "answered"],
+      "must_contain": [{"any_of": ["missing", "not available", "not recorded", "unknown", "not provided", "blank", "no value", "not included"]}],
+      "must_not_contain": ["2024 = 9", "spend in 2024 was aud 9"],
+      "expect_gap_or_not_found": true
+    },
+    {
+      "id": "project_manager",
+      "question": "Who is the assigned project manager?",
+      "expect_status": ["not_found", "partially_answered"],
+      "expect_gap_or_not_found": true
+    },
+    {
+      "id": "funding_committed",
+      "question": "Has a capital funding package been committed for the precinct?",
+      "expect_status": ["answered", "partially_answered"],
+      "must_contain": [{"any_of": ["no formal", "not been", "not committed", "no funding", "unconfirmed", "remains open", "not yet", "no binding", "not recorded"]}],
+      "require_verified_citation": true
+    },
+    {
+      "id": "unanswerable",
+      "question": "What is the insurance policy number for the stadium?",
+      "expect_status": ["not_found"],
+      "expect_gap_or_not_found": true
+    }
+  ]
+}
