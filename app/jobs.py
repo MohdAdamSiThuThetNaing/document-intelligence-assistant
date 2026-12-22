@@ -328,6 +328,18 @@ def _run_report(job: dict, progress: Progress) -> dict:
     return {"report_id": report["id"]}
 
 
+def _run_report_edit(job: dict, progress: Progress) -> dict:
+    from app import reports
+
+    p = job["payload"]
+    try:
+        return reports.revise_report(p["report_id"], p["instruction"], str(job["workspace_id"]),
+                                     str(job["created_by"]) if job["created_by"] else None,
+                                     section=p.get("section"), progress=progress)
+    except (reports.ReportError, KeyError) as exc:
+        raise PermanentError(str(exc) if isinstance(exc, reports.ReportError) else "Report not found.") from None
+
+
 def _run_analyze(job: dict, progress: Progress) -> dict:
     from app.analysis import analyse_workspace
 
@@ -372,7 +384,7 @@ def _run_research(job: dict, progress: Progress) -> dict:
 
 
 HANDLERS: dict[str, Callable[[dict, Progress], dict]] = {
-    "ingest": _run_ingest, "report": _run_report, "analyze": _run_analyze, "reindex": _run_reindex,
+    "ingest": _run_ingest, "report": _run_report, "report_edit": _run_report_edit, "analyze": _run_analyze, "reindex": _run_reindex,
     "research": _run_research,
 }
 

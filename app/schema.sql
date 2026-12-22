@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id                uuid PRIMARY KEY,
     workspace_id      uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
-    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex', 'research')),
+    kind              text NOT NULL CHECK (kind IN ('ingest', 'report', 'report_edit', 'analyze', 'reindex', 'research')),
     label             text NOT NULL,
     status            text NOT NULL DEFAULT 'queued'
                       CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
@@ -250,4 +250,20 @@ CREATE TABLE IF NOT EXISTS external_sources (
 CREATE INDEX IF NOT EXISTS external_sources_workspace ON external_sources (workspace_id, run_id);
 
 ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check;
-ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'analyze', 'reindex', 'research'));
+ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check CHECK (kind IN ('ingest', 'report', 'report_edit', 'analyze', 'reindex', 'research'));
+
+-- ------------------------------------------------------------------ report versions
+-- Every version of a report is kept: generation, each edit (with the sections it changed) and
+-- restores. reports.content is the latest version.
+CREATE TABLE IF NOT EXISTS report_versions (
+    report_id         uuid NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    version           int NOT NULL,
+    title             text NOT NULL,
+    content           jsonb NOT NULL,
+    sources           jsonb NOT NULL DEFAULT '[]',
+    instruction       text,
+    changed_sections  text[] NOT NULL DEFAULT '{}',
+    created_by        uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at        timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (report_id, version)
+);

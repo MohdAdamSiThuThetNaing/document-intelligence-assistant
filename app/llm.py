@@ -63,7 +63,8 @@ def _explain(exc: Exception, model: str) -> str:
 TASK_TIER = {
     "rewrite": "fast", "rerank": "fast", "research_select": "fast",
     "answer": "standard", "document_profile": "standard",
-    "report": "reasoning", "report_edit": "reasoning", "workspace_analysis": "reasoning",
+    "report": "reasoning", "report_edit": "reasoning", "report_section": "reasoning",
+    "report_section_edit": "reasoning", "report_edit_plan": "fast", "workspace_analysis": "reasoning",
     "research_plan": "reasoning", "research_synthesis": "reasoning",
 }
 

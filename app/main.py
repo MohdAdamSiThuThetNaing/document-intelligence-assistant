@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import jobs, reports
+from app import jobs, report_export, reports
 from app.auth import (
     Context, authenticate, create_token, create_user, current_user, require_role, workspaces_for,
 )
@@ -73,6 +73,11 @@ class ReportRequest(BaseModel):
 
 class ReviseRequest(BaseModel):
     instruction: str = Field(min_length=2, max_length=2000)
+    section: str | None = Field(None, description="Limit the change to this section key")
+
+
+class SectionTextRequest(BaseModel):
+    body: str = Field(min_length=1, max_length=20000)
 
 
 class RegisterRequest(BaseModel):
@@ -387,30 +392,86 @@ def get_report(report_id: str, ctx: Context = Viewer):
     return report
 
 
-@app.post("/api/reports/{report_id}/messages")
+@app.post("/api/reports/{report_id}/messages", status_code=202)
 def revise_report(report_id: str, body: ReviseRequest, ctx: Context = Editor):
-    try:
-        return reports.revise_report(report_id, body.instruction, ctx.workspace_id)
-    except KeyError:
-        raise HTTPException(404, "Report not found.") from None
-
-
-@app.get("/api/reports/{report_id}/export")
-def export_report(report_id: str, format: str = "md", ctx: Context = Viewer):
+    """Request a change in plain language. Runs in the background: only the sections the request is
+    about are rewritten, the others are kept, and the result is a new version."""
     report = reports.get_report(report_id, ctx.workspace_id)
     if report is None:
         raise HTTPException(404, "Report not found.")
-    if format == "docx":
-        return Response(
-            reports.report_to_docx(report_id, ctx.workspace_id),
-            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            headers={"Content-Disposition": 'attachment; filename="report.docx"'},
-        )
-    return Response(
-        report["markdown"],
-        media_type="text/markdown",
-        headers={"Content-Disposition": 'attachment; filename="report.md"'},
-    )
+    if report["format"] != reports.FORMAT:
+        raise HTTPException(409, "This report was made by an earlier version of the app. Generate a new report to edit it.")
+    if body.section and body.section not in reports.SPEC:
+        raise HTTPException(400, f"Unknown section '{body.section}'.")
+    if any(j["kind"] == "report_edit" and j["status"] in ("queued", "running") and (j.get("payload") or {}).get("report_id") == report_id
+           for j in jobs.list_jobs(ctx.workspace_id, 20)):
+        raise HTTPException(409, "A change to this report is already running. Wait for it to finish.")
+    label = f"Edit report: {body.instruction}"[:120]
+    return jobs.enqueue("report_edit", ctx.workspace_id, ctx.user_id, label,
+                        {"report_id": report_id, "instruction": body.instruction, "section": body.section})
+
+
+@app.put("/api/reports/{report_id}/sections/{key}")
+def edit_section(report_id: str, key: str, body: SectionTextRequest, ctx: Context = Editor):
+    """Save your own edit of one section's text as a new version."""
+    try:
+        return reports.edit_section_text(report_id, key, body.body, ctx.workspace_id, ctx.user_id)
+    except KeyError:
+        raise HTTPException(404, "Report not found.") from None
+    except reports.ReportError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@app.get("/api/reports/{report_id}/versions")
+def report_versions(report_id: str, ctx: Context = Viewer):
+    versions = reports.list_versions(report_id, ctx.workspace_id)
+    if versions is None:
+        raise HTTPException(404, "Report not found.")
+    return versions
+
+
+@app.get("/api/reports/{report_id}/versions/{version}")
+def report_version(report_id: str, version: int, ctx: Context = Viewer):
+    data = reports.get_version(report_id, version, ctx.workspace_id)
+    if data is None:
+        raise HTTPException(404, "Version not found.")
+    return data
+
+
+@app.post("/api/reports/{report_id}/versions/{version}/restore")
+def restore_report_version(report_id: str, version: int, ctx: Context = Editor):
+    try:
+        return reports.restore_version(report_id, version, ctx.workspace_id, ctx.user_id)
+    except KeyError:
+        raise HTTPException(404, "Version not found.") from None
+    except reports.ReportError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+EXPORTS = {
+    "pdf": ("application/pdf", report_export.to_pdf),
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", report_export.to_docx),
+}
+
+
+@app.get("/api/reports/{report_id}/export")
+def export_report(report_id: str, format: str = "pdf", version: int | None = None, ctx: Context = Viewer):
+    report = (reports.get_version(report_id, version, ctx.workspace_id) if version
+              else reports.get_report(report_id, ctx.workspace_id))
+    if report is None:
+        raise HTTPException(404, "Report not found.")
+    if format == "md":
+        body, media = report["markdown"].encode(), "text/markdown"
+    elif format in EXPORTS:
+        media, render = EXPORTS[format]
+        try:
+            body = render(report)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+    else:
+        raise HTTPException(400, "format must be pdf, docx or md.")
+    name = report_export.filename(report, format)
+    return Response(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # --------------------------------------------------------------------------- financial calculations

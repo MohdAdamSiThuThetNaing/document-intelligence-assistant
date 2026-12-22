@@ -144,7 +144,7 @@ def test_fresh_running_job_is_not_recovered(client, auth):
 def test_report_runs_as_job(client, auth, uploaded):
     job = finish(client, auth, client.post("/api/reports", json={"request": "risks"}, headers=auth))
     assert job["status"] == "succeeded" and job["label"] == "Report: risks"
-    assert any("Verifying citations" in e["message"] for e in job["events"])
+    assert any("Wrote Risk assessment" in e["message"] for e in job["events"])
     assert client.get(f"/api/reports/{job['result']['report_id']}", headers=auth).status_code == 200
 
 

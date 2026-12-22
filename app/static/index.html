@@ -156,46 +156,53 @@
     <section id="view-report" role="tabpanel" aria-labelledby="tab-report" class="view" hidden>
       <form id="report-form" class="ask-form">
         <label for="report-request" class="sr-only">Report focus</label>
-        <input type="text" id="report-request" placeholder="Optional focus, e.g. steering committee briefing on budget and schedule">
-        <button type="submit" class="primary">Generate report</button>
+        <input type="text" id="report-request" placeholder="Optional focus, e.g. for the board's investment decision">
+        <button type="submit" class="primary">Generate feasibility report</button>
       </form>
       <div class="suggestions" aria-label="Suggested report focus">
-        <button class="suggestion report-suggestion" data-focus="Steering committee briefing on the approved budget, schedule and project manager">Steering committee briefing</button>
-        <button class="suggestion report-suggestion" data-focus="Compare the original proposal with the approved project update and explain every change">Proposal vs approved update</button>
-        <button class="suggestion report-suggestion" data-focus="Risk assessment: key project risks, ratings, mitigation strategies and residual concerns">Risk assessment</button>
-        <button class="suggestion report-suggestion" data-focus="Budget and schedule status, including cost and timeline changes">Budget and schedule status</button>
-        <button class="suggestion report-suggestion" data-focus="Information gaps and open questions the project team should resolve">Information gaps and open questions</button>
+        <button class="suggestion report-suggestion" data-focus="">Full feasibility assessment</button>
+        <button class="suggestion report-suggestion" data-focus="For the board: is the project financially feasible and what decision is needed">Board decision</button>
+        <button class="suggestion report-suggestion" data-focus="Focus on financial feasibility, funding and scenario risk">Financial focus</button>
+        <button class="suggestion report-suggestion" data-focus="Focus on delivery risk, compliance and open information">Delivery and compliance focus</button>
       </div>
       <div id="report-status" class="status" aria-live="polite"></div>
       <div id="report-empty" class="empty">
-        <p>The report covers an executive summary, key findings with evidence, risks and information gaps, and recommendations, all with source references. After it's generated you can ask for changes in plain language.</p>
+        <p>The feasibility report has nine sections: executive summary, background and scope, research findings,
+          historical visitor analysis, financial feasibility, scenario comparisons, risk assessment, technical and
+          compliance considerations, and recommendations, followed by references. Figures, charts and tables come
+          from the finance engine; every claim cites its source. After it is generated you can change any section in
+          plain language or by editing it, and every version is kept.</p>
       </div>
 
       <div id="report" class="report-layout" hidden>
         <article class="paper">
           <div class="paper-bar">
-            <span id="report-version"></span>
+            <label class="version-pick">Version <select id="report-versions"></select></label>
             <div class="paper-actions">
+              <button type="button" id="export-pdf" class="ghost">Download PDF</button>
               <button type="button" id="export-docx" class="ghost">Download Word</button>
-              <button type="button" id="export-md" class="ghost">Download Markdown</button>
+              <button type="button" id="export-md" class="ghost">Markdown</button>
             </div>
           </div>
+          <div id="version-banner" class="notice version-banner" hidden></div>
           <div id="report-body" class="prose"></div>
         </article>
 
         <aside class="revisions" aria-label="Request changes">
           <h3>Request changes</h3>
-          <p class="hint">Describe what to change. The report is revised using the same evidence.</p>
+          <p class="hint">Describe the change. Only the sections it is about are rewritten; the others stay as they are, and a new version is saved.</p>
           <div class="suggestions compact" aria-label="Suggested changes">
-            <button class="suggestion revise-suggestion">Shorten the executive summary to three sentences</button>
-            <button class="suggestion revise-suggestion">Add a finding comparing the original and approved budget</button>
-            <button class="suggestion revise-suggestion">Rewrite for a non-technical audience</button>
-            <button class="suggestion revise-suggestion">Add a recommendation on schedule monitoring</button>
+            <button class="suggestion revise-suggestion">Rewrite the executive summary for senior management</button>
+            <button class="suggestion revise-suggestion">Expand the risk assessment</button>
+            <button class="suggestion revise-suggestion">Add a comparison chart to the scenario comparisons</button>
+            <button class="suggestion revise-suggestion">Shorten the technical and compliance considerations</button>
+            <button class="suggestion revise-suggestion">Update the financial analysis using the latest spreadsheet</button>
           </div>
           <div id="report-chat" class="chat"></div>
           <form id="revise-form" class="revise-form">
+            <div id="revise-scope" class="revise-scope" hidden></div>
             <label for="revise-input" class="sr-only">Change request</label>
-            <textarea id="revise-input" rows="3" placeholder="e.g. Shorten the executive summary and add a finding on the schedule change"></textarea>
+            <textarea id="revise-input" rows="3" placeholder="e.g. Shorten the scenario comparisons to one paragraph"></textarea>
             <button type="submit" class="primary">Revise report</button>
           </form>
         </aside>

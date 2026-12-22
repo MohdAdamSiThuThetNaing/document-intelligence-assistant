@@ -62,17 +62,17 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Kept separate from the project documents | External sources are stored in their own table, numbered E1, E2 ..., labelled External in the UI, and the answer rules say they give context only and never replace a project figure. A question about the project alone does not see them | `app/schema.sql`, `answer.py` |
 | No unexpected cost | ABS is free. Gemini web search grounding can be billed, so it is off unless `RESEARCH_WEB_SEARCH=gemini` | `app/config.py` |
 
-### 1.3 AI report generation
+### 1.3 Feasibility report generation and editing
 
-| Requirement                                | Implementation                                                                                                                                                  | Code                                |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Executive summary                          | Generated from evidence gathered for seven report topics plus the user's focus                                                                                  | `app/reports.py`                    |
-| Key findings and supporting evidence       | Each finding has evidence text and verified citations                                                                                                           | `reports.py` → `Finding`            |
-| Risks and information gaps                 | Risks with rating and mitigation; separate gaps and conflicts sections                                                                                          | `reports.py` → `Risk`               |
-| Recommendations                            | Each recommendation has a rationale and citations                                                                                                               | `reports.py` → `Recommendation`     |
-| Source references                          | A source list with document, file and page/section; unverified citations marked `?`                                                                             | `reports.py` → `report_to_markdown` |
-| Changes through a conversational interface | "Request changes" chat revises the full report using the same evidence plus newly retrieved passages; each revision is versioned and the chat history is stored | `reports.py` → `revise_report`      |
-| Export                                     | Download as Word (`.docx`) or Markdown                                                                                                                          | `reports.py` → `report_to_docx`     |
+| Requirement | Implementation | Code |
+| --- | --- | --- |
+| Required sections | Executive summary, project background and scope, research findings, historical visitor analysis, financial feasibility analysis, scenario comparisons, risk assessment, technical and compliance considerations, recommendations, then grouped references. The structure is fixed; every word of content is generated from the evidence | `app/reports.py` → `SECTIONS` |
+| Dynamically generated | Each section is written by the model from one evidence pool: document passages (S), facts (F), finance-engine results (C), workspace analysis (A) and external research (E). Seven sections are written in parallel; the recommendations and the executive summary are written last, from the others. Every citation quote is verified | `generate_report`, `gather_evidence` |
+| Charts, graphs and tables | The model cannot write a chart: it picks from a catalogue the finance engine builds from the current spreadsheets and data tables (a line chart per data-table column, a scenario chart per multi-year workbook row, a values table, a scenario totals table). The numbers are snapshotted into the version. The historical and scenario sections always get the engine's chart and table | `build_catalogue`, `_resolve_visuals` |
+| Conversational editing | A request ("Rewrite the executive summary for senior management", "Expand the risk assessment", "Add a comparison chart") first goes to a planner that names the affected sections; only those are rewritten, with fresh evidence (so a newly uploaded spreadsheet is used). Every other section is copied unchanged. "Ask to change" limits a request to one section. Runs as a background job | `plan_edit`, `revise_report` |
+| Manual editing | "Edit text" changes a section by hand; citations whose markers remain are kept, unknown markers are flagged | `edit_section_text` |
+| Versions | Every generation, edit and restore is a stored version with the request and the sections it changed. Older versions can be viewed, exported and restored (a restore is a new version; nothing is deleted). Existing source ids keep their meaning across versions | `report_versions` table, `merge_pool` |
+| Export | PDF (reportlab) and Word (python-docx) with a cover page, contents, numbered sections, figures (matplotlib), tables with source captions and grouped references; also Markdown. Any version can be exported | `app/report_export.py` |
 
 ### 1.4 Submission requirements
 
@@ -131,7 +131,8 @@ flowchart LR
 | `documents`       | File name, type, title, role, approval status, version, date, summary, page count, OCR pages  |
 | `chunks`          | Passage text, page range, section, 768-d embedding (HNSW index), full-text vector (GIN index) |
 | `facts`           | Field, value, verbatim quote, page, section                                                   |
-| `reports`         | Report JSON, its sources and version                                                          |
+| `reports`         | Latest version of each report: sections JSON, evidence pool and version number                |
+| `report_versions` | Every version: content, evidence pool, the request and the sections it changed                |
 | `report_messages` | Conversation history for each report                                                          |
 
 ---
@@ -334,23 +335,24 @@ sequenceDiagram
     participant DB as PostgreSQL + pgvector
     participant LLM as Gemini
 
-    User->>UI: Generate report (optional focus)
-    UI->>API: POST /api/reports
-    API->>DB: Retrieve evidence for 7 report topics + focus
-    API->>LLM: Register + sources → structured report (JSON schema)
-    LLM-->>API: Summary, findings, risks, gaps, recommendations + citations
-    API->>API: Verify every citation quote
-    API->>DB: Save report v1 with its sources
-    API-->>UI: Rendered report
+    User->>UI: Generate feasibility report (optional focus)
+    UI->>API: POST /api/reports (background job)
+    API->>DB: Evidence pool: passages + facts, finance engine (C), analysis (A), research (E)
+    API->>API: Chart and table catalogue from the finance engine
+    par 7 sections in parallel
+        API->>LLM: Section brief + pool + catalogue
+        LLM-->>API: Body with [S#]/[C#] markers, quotes, chosen chart ids
+    end
+    API->>LLM: Recommendations, then executive summary (from the other sections)
+    API->>API: Verify quotes, snapshot chart data
+    API->>DB: Save report + version 1
 
-    User->>UI: "Shorten the executive summary"
-    UI->>API: POST /api/reports/{id}/messages
-    API->>DB: Load report, sources and chat history, retrieve extra evidence
-    API->>LLM: Current report + sources + instruction
-    LLM-->>API: Full revised report + short reply
-    API->>API: Verify citations again
-    API->>DB: Save v2 and chat messages
-    API-->>UI: Updated report and reply
+    User->>UI: "Rewrite the executive summary for senior management"
+    UI->>API: POST /api/reports/{id}/messages (background job)
+    API->>LLM: Which sections does this change? (fast model)
+    API->>DB: Refresh the pool (new ids only for new evidence)
+    API->>LLM: Rewrite only those sections
+    API->>DB: Save version 2 (other sections copied unchanged)
 ```
 
 ---
@@ -515,9 +517,10 @@ shows its status, the applicable document, any conflict between documents, infor
 not available, and an evidence panel with the verified quote for each citation. Clicking a
 citation marker (`S1`) highlights its evidence, and "Show full passage" opens the whole source passage.
 
-**Business report.** Generate a report (optionally with a focus, or click a suggested focus such as
-"Proposal vs approved update"). Ask for changes in the "Request changes" panel or click a suggested
-change. Download the report as Word or Markdown.
+**Business report.** Generate the feasibility report (optionally with a focus). Each section has
+"Ask to change" (limits the next request to that section) and "Edit text". Ask for changes in the
+"Request changes" panel; the reply says which sections changed. Pick an earlier version from the
+"Version" list to view, export or restore it. Download PDF, Word or Markdown.
 
 ### Demo script (screen recording)
 
@@ -668,6 +671,11 @@ TEST_DATABASE_URL=postgresql://$USER@localhost:5432/docintel_test pytest -q
   and place matching are by name, so an unusual place name may find no data; the research log
   says when this happens. The live ABS service is checked with `scripts/check_research.py`; the
   test suite uses recorded responses.
+- The report's edit planner is a model call: an ambiguous request ("make it nicer") is refused
+  rather than guessed, and a request may occasionally pick a neighbouring section; "Ask to change"
+  on a section removes the guess. Charts are limited to what the finance engine can calculate from
+  the spreadsheets and data tables (no charts of external data yet). The PDF uses the standard
+  Helvetica font, so non-Latin text is not supported in the PDF (Word export supports it).
 - The evaluation set is small (seven questions on three documents); it shows the behaviour on the
   assessment documents but is not a statistically meaningful benchmark.
 
@@ -704,7 +712,8 @@ app/
     conversation.py    Conversations and follow-up rewriting
     answer.py          Grounded answers, conflicts, gaps
     grounding.py       Citation verification, exact cell range per quote
-  reports.py           Report generation, revision, export
+  reports.py           Feasibility report: sections, chart catalogue, scoped edits, versions
+  report_export.py     PDF (reportlab) and Word (python-docx) export with charts (matplotlib)
   analysis.py          Workspace analysis: relationships, conflicts, information gaps
   finance/formula.py   Excel formula parser and evaluator
   finance/engine.py    Excel check, scenario detection and recalculation, growth and CAGR
@@ -720,7 +729,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (122 tests)
+tests/                 pytest suite (131 tests)
 scripts/check_research.py  Live check of the ABS Data API from your machine
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
@@ -753,8 +762,12 @@ also need `X-Workspace-Id`.
 | GET    | `/api/conversations`                       | The user's conversations in the workspace    |
 | GET    | `/api/conversations/{id}`                  | Turns of one conversation                    |
 | POST   | `/api/reports`                             | `{"request": "optional focus"}` → `202` report job |
-| POST   | `/api/reports/{id}/messages`               | `{"instruction": "..."}` → revised report    |
-| GET    | `/api/reports/{id}/export?format=docx\|md` | Download the report                          |
+| POST   | `/api/reports/{id}/messages`               | `{"instruction", "section"?}` → `202` edit job (only the affected sections change) |
+| PUT    | `/api/reports/{id}/sections/{key}`         | `{"body"}` → save a hand edit as a new version |
+| GET    | `/api/reports/{id}/versions`               | Versions with request and changed sections   |
+| GET    | `/api/reports/{id}/versions/{n}`           | One version                                  |
+| POST   | `/api/reports/{id}/versions/{n}/restore`   | Restore a version as a new version           |
+| GET    | `/api/reports/{id}/export?format=pdf\|docx\|md&version=n` | Download the report (latest or a version) |
 | GET    | `/api/jobs`                                | Recent jobs in the workspace                 |
 | GET    | `/api/jobs/{id}`                           | Job status, progress, result and log         |
 | POST   | `/api/jobs/{id}/cancel`                    | Cancel a waiting or running job              |

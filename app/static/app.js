@@ -107,6 +107,7 @@ function renderMarkdown(md) {
     }
     if (line.startsWith("# ")) out.push(`<h2>${inline(line.slice(2))}</h2>`);
     else if (line.startsWith("## ")) out.push(`<h3>${inline(line.slice(3))}</h3>`);
+    else if (line.startsWith("### ")) out.push(`<h4>${inline(line.slice(4))}</h4>`);
     else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
     i++;
   }
@@ -117,7 +118,7 @@ function renderMarkdown(md) {
 document.addEventListener("click", (e) => {
   const id = e.target.dataset?.cite;
   if (!id) return;
-  const card = e.target.closest(".memo")?.querySelector(`[data-src="${CSS.escape(id)}"]`);
+  const card = (e.target.closest(".memo") || e.target.closest(".paper"))?.querySelector(`[data-src="${CSS.escape(id)}"]`);
   if (!card) return;
   card.scrollIntoView({ behavior: "smooth", block: "center" });
   card.classList.add("flash");
@@ -276,13 +277,20 @@ async function refreshJobs() {
     if (j.kind === "research" && !$("#view-research").hidden) loadResearch();
     if (j.kind === "report" && j.id === pendingReportJob) {
       pendingReportJob = null;
-      renderReport(await api(`/api/reports/${j.result.report_id}`));
+      await openReport(j.result.report_id);
       $("#report-status").textContent = "";
       busy($("#report-form button"), false);
+    }
+    if (j.kind === "report_edit" && j.id === pendingEditJob) {
+      pendingEditJob = null;
+      await openReport(j.result.report_id);
+      busy($("#revise-form button"), false);
     }
   }
   const reportJob = list.find((j) => j.id === pendingReportJob);
   if (reportJob) updateReportStatus(reportJob);
+  const editJob = list.find((j) => j.id === pendingEditJob);
+  if (editJob) updateEditStatus(editJob);
   if (docsChanged) loadDocuments();
   if (list.some((j) => j.status === "queued" || j.status === "running")) jobTimer = setTimeout(refreshJobs, 1200);
 }
@@ -345,6 +353,7 @@ function showTab(name) {
   if (name === "analysis") loadAnalysis();
   if (name === "finance") loadFinance();
   if (name === "research") loadResearch();
+  if (name === "report") loadLatestReport();
   for (const t of ["ask", "report", "finance", "analysis", "research"]) {
     const active = t === name;
     $(`#tab-${t}`).classList.toggle("active", active);
@@ -766,23 +775,189 @@ document.querySelectorAll(".suggestion[data-q]").forEach((s) => s.addEventListen
 
 // ---------------------------------------------------------------- report
 
-let currentReport = null;
+let currentReport = null;      // id
+let reportData = null;         // the version on screen
+let latestVersion = null;
+let editScope = null;          // section key the next change is limited to
+let pendingReportJob = null;
+let pendingEditJob = null;
+
+function barChart(labels, series, title) {
+  // Grouped bars from zero; a missing value is no bar (never a zero bar).
+  const W = 640, H = 260, L = 72, R = 16, T = 16, B = 32;
+  const all = series.flatMap((s) => s.values).filter((v) => typeof v === "number");
+  if (!all.length) return "";
+  let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+  if (hi === lo) hi = lo + 1;
+  const raw = (hi - lo) / 4, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((st) => st >= raw);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const band = (W - L - R) / labels.length, gap = 2, bw = Math.max(4, (band * 0.75) / series.length - gap);
+  const ticks = [];
+  for (let t = lo; t <= hi + step / 2; t += step) ticks.push(t);
+  const grid = ticks.map((t) => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="grid"/><text x="${L - 8}" y="${y(t) + 4}" class="tick" text-anchor="end">${fmtNumber(t)}</text>`).join("");
+  const xl = labels.map((l, i) => `<text x="${L + band * (i + 0.5)}" y="${H - 10}" class="tick" text-anchor="middle">${esc(String(l))}</text>`).join("");
+  const bars = series.map((s, k) => s.values.map((v, i) => {
+    if (typeof v !== "number") return "";
+    const x = L + band * i + band * 0.125 + k * (bw + gap);
+    const top = Math.min(y(v), y(0)), h = Math.max(1, Math.abs(y(v) - y(0)));
+    return `<rect x="${x}" y="${top}" width="${bw}" height="${h}" rx="2" fill="${SERIES_COLORS[k % SERIES_COLORS.length]}"><title>${esc(s.name)} · ${esc(String(labels[i]))}: ${fmtNumber(v)}</title></rect>`;
+  }).join("")).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="${esc(title)}">${grid}${xl}${bars}</svg>`;
+}
+
+function cellText(v) { return typeof v === "number" ? fmtNumber(v) : inline(String(v ?? "")); }
+
+function visualHtml(v, counters) {
+  const cite = v.source_id ? ` <span class="cite" data-cite="${esc(v.source_id)}">${esc(v.source_id)}</span>` : "";
+  const caption = `<div class="fin-cite">Source: ${esc(v.filename)}${cite}. ${esc(v.note || "")}</div>`;
+  if (v.kind === "chart") {
+    counters.figure += 1;
+    const draw = v.chart_type === "bar" ? barChart : lineChart;
+    return `<figure class="report-visual"><figcaption>Figure ${counters.figure}. ${esc(v.title)}</figcaption>${legend(v.series)}${draw(v.labels, v.series, v.title)}${caption}</figure>`;
+  }
+  counters.table += 1;
+  return `<figure class="report-visual"><figcaption>Table ${counters.table}. ${esc(v.title)}</figcaption>
+    <div class="table-wrap"><table class="fin-table"><thead><tr>${v.columns.map((c) => `<th>${esc(String(c))}</th>`).join("")}</tr></thead>
+    <tbody>${v.rows.map((r) => `<tr>${r.map((c, i) => i === 0 ? `<th>${cellText(c)}</th>` : `<td>${cellText(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>${caption}</figure>`;
+}
+
+function textTableHtml(t, counters) {
+  counters.table += 1;
+  return `<figure class="report-visual"><figcaption>Table ${counters.table}. ${esc(t.title)}</figcaption>
+    <div class="table-wrap"><table class="text-table"><thead><tr>${t.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    <tbody>${t.rows.map((r) => `<tr>${r.map((c) => `<td>${inline(String(c))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></figure>`;
+}
+
+function sectionHtml(s, n, r, editable) {
+  const counters = r._counters;
+  const changed = r.version > 1 && s.changed_in === r.version;
+  const cites = s.citations.length ? `<details class="section-sources"><summary>${s.citations.length} cited quote${s.citations.length > 1 ? "s" : ""}${s.citations.some((c) => !c.verified) ? ` · <span class="warn-inline">${s.citations.filter((c) => !c.verified).length} not matched word-for-word</span>` : ""}</summary>
+    <ul>${s.citations.map((c) => `<li><span class="doc-ref">${esc(c.source_id)}</span> “${esc(c.quote)}” ${c.verified ? "" : '<span class="warn-inline">not matched</span>'}</li>`).join("")}</ul></details>` : "";
+  return `<section class="report-section" data-key="${s.key}" id="sec-${s.key}">
+    <header class="section-head">
+      <h2><span class="sec-num">${n}</span>${esc(s.title)}</h2>
+      ${changed ? `<span class="pill changed">Changed in version ${r.version}</span>` : ""}
+      ${editable ? `<span class="section-actions"><button class="textlink" data-scope="${s.key}">Ask to change</button><button class="textlink" data-edit="${s.key}">Edit text</button></span>` : ""}
+    </header>
+    <div class="section-body">${renderMarkdown(s.body)}</div>
+    ${s.tables.map((t) => textTableHtml(t, counters)).join("")}
+    ${s.visuals.map((v) => visualHtml(v, counters)).join("")}
+    ${s.gaps.length ? `<div class="notice gap"><h4>Not available in the sources</h4><ul>${s.gaps.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></div>` : ""}
+    ${s.unknown_refs && s.unknown_refs.length ? `<div class="notice warn">References with no matching source: ${esc(s.unknown_refs.join(", "))}</div>` : ""}
+    ${cites}
+  </section>`;
+}
+
+function referencesHtml(refs, n) {
+  let group = null;
+  const items = refs.map((x) => {
+    const head = x.group !== group ? `${group !== null ? "</ul>" : ""}<h4>${esc(x.group)}</h4><ul class="refs">` : "";
+    group = x.group;
+    const text = x.url ? `${esc(x.text.replace(x.url, ""))}<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.url)}</a>` : esc(x.text);
+    return `${head}<li data-src="${esc(x.source_id)}"><span class="doc-ref">${esc(x.source_id)}</span> ${text}</li>`;
+  }).join("");
+  return `<section class="report-section"><header class="section-head"><h2><span class="sec-num">${n}</span>References</h2></header>${items}${refs.length ? "</ul>" : "<p class='hint'>No sources cited.</p>"}</section>`;
+}
 
 function renderReport(r) {
+  reportData = r;
   currentReport = r.id;
   verifiedIds = new Set();
   $("#report-empty").hidden = true;
   $("#report").hidden = false;
-  $("#report-version").textContent = `Version ${r.version}${r.updated_at ? ` · updated ${new Date(r.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`;
-  $("#export-md").dataset.url = `/api/reports/${r.id}/export?format=md`;
-  $("#export-docx").dataset.url = `/api/reports/${r.id}/export?format=docx`;
-  $("#report-body").innerHTML = renderMarkdown(r.markdown);
-  $("#report-chat").innerHTML = r.messages.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("");
-  const chat = $("#report-chat");
-  chat.scrollTop = chat.scrollHeight;
+  const isLatest = r.version === latestVersion;
+  const editable = isLatest && currentRole() !== "viewer" && r.format === 2;
+  const banner = $("#version-banner");
+  banner.hidden = isLatest;
+  if (!isLatest) {
+    banner.innerHTML = `Viewing version ${r.version}${r.instruction ? ` (${esc(r.instruction)})` : ""}, read only.
+      ${currentRole() !== "viewer" ? `<button class="textlink" data-restore="${r.version}">Restore this version</button>` : ""}
+      <button class="textlink" data-latest>Back to the latest version</button>`;
+  }
+  $("#revise-form").hidden = !editable;
+  document.querySelectorAll(".revise-suggestion").forEach((b) => { b.hidden = !editable; });
+  if (r.format !== 2) {
+    $("#report-body").innerHTML = `<div class="notice warn">This report was made by an earlier version of the app and cannot be edited. Generate a new report.</div>${renderMarkdown(r.markdown)}`;
+  } else {
+    r._counters = { figure: 0, table: 0 };
+    const n = r.content.sections.length;
+    $("#report-body").innerHTML = `<h1 class="report-title">${esc(r.content.title)}</h1>
+      <p class="hint">Version ${r.version} · ${new Date(r.updated_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</p>
+      ${r.content.sections.map((s, i) => sectionHtml(s, i + 1, r, editable)).join("")}${referencesHtml(r.references, n + 1)}`;
+  }
+  if (r.messages) {
+    $("#report-chat").innerHTML = r.messages.map((m) => `<div class="msg ${m.role}">${esc(m.content)}</div>`).join("");
+    $("#report-chat").scrollTop = $("#report-chat").scrollHeight;
+  }
 }
 
-let pendingReportJob = null;
+async function loadVersions() {
+  const versions = await api(`/api/reports/${currentReport}/versions`);
+  latestVersion = versions.length ? versions[0].version : 1;
+  $("#report-versions").innerHTML = versions.map((v) => `<option value="${v.version}">v${v.version} · ${esc(v.instruction || "")}${v.version === latestVersion ? " (latest)" : ""}</option>`).join("");
+}
+
+async function openReport(id, version = null) {
+  currentReport = id;
+  await loadVersions();
+  const data = version && version !== latestVersion ? await api(`/api/reports/${id}/versions/${version}`)
+    : await api(`/api/reports/${id}`);
+  if (data.version !== latestVersion && !version) latestVersion = data.version;
+  renderReport(data);
+  $("#report-versions").value = String(data.version);
+}
+
+$("#report-versions").addEventListener("change", (e) => openReport(currentReport, Number(e.target.value)));
+
+$("#version-banner").addEventListener("click", async (e) => {
+  if ("latest" in e.target.dataset) { openReport(currentReport); return; }
+  const v = e.target.dataset.restore;
+  if (!v) return;
+  if (!confirm(`Restore version ${v}? It is saved as a new version; nothing is deleted.`)) return;
+  try { await api(`/api/reports/${currentReport}/versions/${v}/restore`, { method: "POST" }); openReport(currentReport); }
+  catch (err) { alertBox(err.message); }
+});
+
+function setScope(key) {
+  editScope = key;
+  const box = $("#revise-scope");
+  box.hidden = !key;
+  if (key) {
+    const s = reportData.content.sections.find((x) => x.key === key);
+    box.innerHTML = `Only: <strong>${esc(s.title)}</strong> <button class="textlink" data-clear-scope aria-label="Change any section">×</button>`;
+    $("#revise-input").focus();
+  }
+}
+$("#revise-scope").addEventListener("click", (e) => { if ("clearScope" in e.target.dataset) setScope(null); });
+
+$("#report-body").addEventListener("click", async (e) => {
+  const t = e.target;
+  if (t.dataset.scope) { setScope(t.dataset.scope); return; }
+  if (t.dataset.edit) {
+    const key = t.dataset.edit;
+    const section = reportData.content.sections.find((x) => x.key === key);
+    const el = $(`#sec-${key} .section-body`);
+    el.innerHTML = `<textarea class="section-editor" rows="${Math.min(24, section.body.split("\n").length + 4)}">${esc(section.body)}</textarea>
+      <p class="hint">Keep the [S1], [C2] ... markers next to the claims they support. Saving creates a new version.</p>
+      <div class="editor-actions"><button class="primary" data-save="${key}">Save section</button> <button class="ghost" data-cancel-edit>Cancel</button></div>`;
+    el.querySelector("textarea").focus();
+    return;
+  }
+  if ("cancelEdit" in t.dataset) { renderReport(reportData); return; }
+  if (t.dataset.save) {
+    const key = t.dataset.save;
+    const body = $(`#sec-${key} textarea`).value;
+    busy(t, true, "Saving…");
+    try {
+      const res = await fetch(`/api/reports/${currentReport}/sections/${key}`, { method: "PUT", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ body }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not save.");
+      await openReport(currentReport);
+    } catch (err) { busy(t, false); alertBox(err.message); }
+  }
+});
 
 function updateReportStatus(j) {
   const status = $("#report-status");
@@ -794,6 +969,17 @@ function updateReportStatus(j) {
     status.classList.add("error");
     status.textContent = j.status === "failed" ? `Report failed: ${j.error}` : "Report cancelled.";
     busy($("#report-form button"), false);
+  }
+}
+
+function updateEditStatus(j) {
+  const last = $("#report-chat .msg.assistant.loading");
+  if (j.status === "queued" || j.status === "running") {
+    if (last) last.textContent = `${j.stage || "Waiting to start"} · ${j.progress}%`;
+  } else if (j.status === "failed" || j.status === "cancelled") {
+    pendingEditJob = null;
+    if (last) last.outerHTML = `<div class="notice warn">${esc(j.status === "failed" ? j.error : "Cancelled.")}</div>`;
+    busy($("#revise-form button"), false);
   }
 }
 
@@ -827,10 +1013,18 @@ async function reviseReport() {
   if (instruction.length < 2) { input.focus(); return; }
   const button = $("#revise-form button");
   busy(button, true, "Revising…");
-  $("#report-chat").insertAdjacentHTML("beforeend", `<div class="msg user">${esc(instruction)}</div><div class="msg assistant loading">Revising</div>`);
-  try { renderReport(await jsonPost(`/api/reports/${currentReport}/messages`, { instruction })); input.value = ""; }
-  catch (err) { $("#report-chat").lastElementChild.outerHTML = `<div class="notice warn">${esc(err.message)}</div>`; }
-  busy(button, false);
+  const scopeTitle = editScope ? reportData.content.sections.find((x) => x.key === editScope).title : null;
+  $("#report-chat").insertAdjacentHTML("beforeend", `<div class="msg user">${scopeTitle ? `<em>${esc(scopeTitle)}:</em> ` : ""}${esc(instruction)}</div><div class="msg assistant loading">Waiting to start</div>`);
+  try {
+    const job = await jsonPost(`/api/reports/${currentReport}/messages`, { instruction, section: editScope });
+    pendingEditJob = job.id;
+    input.value = "";
+    setScope(null);
+    refreshJobs();
+  } catch (err) {
+    $("#report-chat").lastElementChild.outerHTML = `<div class="notice warn">${esc(err.message)}</div>`;
+    busy(button, false);
+  }
 }
 
 $("#revise-form").addEventListener("submit", (e) => { e.preventDefault(); reviseReport(); });
@@ -840,19 +1034,35 @@ document.querySelectorAll(".revise-suggestion").forEach((s) => s.addEventListene
 }));
 
 // Downloads go through fetch so the session token is sent (a plain link cannot send it).
-async function download(url, filename) {
+async function download(url) {
   const res = await fetch(url, { headers: authHeaders() });
-  if (!res.ok) { alertBox(await res.text()); return; }
+  if (!res.ok) { let msg = await res.text(); try { msg = JSON.parse(msg).detail || msg; } catch (_) {} alertBox(msg); return; }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "")?.[1] || "report";
   const blob = await res.blob();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = filename;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function alertBox(message) { $("#report-status").classList.add("error"); $("#report-status").textContent = message; }
-$("#export-docx").addEventListener("click", () => download($("#export-docx").dataset.url, "report.docx"));
-$("#export-md").addEventListener("click", () => download($("#export-md").dataset.url, "report.md"));
+for (const fmt of ["pdf", "docx", "md"]) {
+  $(`#export-${fmt}`).addEventListener("click", (e) => {
+    const v = reportData && reportData.version !== latestVersion ? `&version=${reportData.version}` : "";
+    const button = e.currentTarget;
+    busy(button, true, "Preparing…");
+    download(`/api/reports/${currentReport}/export?format=${fmt}${v}`).finally(() => busy(button, false));
+  });
+}
+
+// Open the most recent report when the tab is first shown.
+async function loadLatestReport() {
+  if (currentReport || pendingReportJob) return;
+  try {
+    const list = await api("/api/reports");
+    if (list.length) await openReport(list[0].id);
+  } catch (_) { /* the empty state stays */ }
+}
 
 // ---------------------------------------------------------------- sign in / workspaces
 
@@ -899,11 +1109,14 @@ function enterWorkspace() {
   $("#report").hidden = true;
   $("#report-empty").hidden = false;
   currentReport = null;
+  reportData = null;
   pendingReportJob = null;
+  pendingEditJob = null;
   busy($("#report-form button"), false);
   $("#report-status").textContent = "";
   loadDocuments().catch((err) => { $("#documents").innerHTML = `<li class="register-empty">${esc(err.message)}</li>`; });
   loadMembers();
+  if (!$("#view-report").hidden) loadLatestReport();
   // Jobs that finished before this page opened should not trigger a reload.
   api("/api/jobs").then((list) => { list.filter((j) => j.status === "succeeded").forEach((j) => seenFinished.add(j.id)); refreshJobs(); }).catch(() => {});
 }

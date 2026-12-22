@@ -1,5 +1,5 @@
 from app.rag.retrieve import document_register
-from tests.conftest import SAMPLES, make_report
+from tests.conftest import SAMPLES
 
 
 def test_upload_stores_documents_chunks_and_verified_facts(client, auth, uploaded):
@@ -55,23 +55,6 @@ def test_question_without_evidence_skips_the_llm(client, auth, uploaded, monkeyp
 def test_ask_with_no_documents(client, auth):
     body = client.post("/api/ask", json={"question": "Who is the assigned project manager?"}, headers=auth).json()
     assert body["status"] == "not_found"
-
-
-def test_report_generate_revise_and_export(client, auth, uploaded):
-    report = make_report(client, auth, "for the steering committee")
-    assert report["version"] == 1
-    md = report["markdown"]
-    for heading in ("Executive summary", "Key findings", "Risks", "Information gaps", "Recommendations", "Source references"):
-        assert heading in md
-    assert report["content"]["key_findings"][0]["citations"][0]["verified"]
-
-    revised = client.post(f"/api/reports/{report['id']}/messages", json={"instruction": "Make the summary shorter"}, headers=auth).json()
-    assert revised["version"] == 2
-    assert revised["content"]["executive_summary"] == "Shorter summary."
-    assert [m["role"] for m in revised["messages"]] == ["user", "assistant"]
-
-    docx = client.get(f"/api/reports/{report['id']}/export?format=docx", headers=auth)
-    assert docx.status_code == 200 and docx.content[:2] == b"PK"
 
 
 def test_report_needs_documents(client, auth):

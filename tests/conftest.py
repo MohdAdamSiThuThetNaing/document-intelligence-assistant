@@ -150,21 +150,42 @@ def fake_responder(task, prompt, schema):
         return {"status": "answered", "answer": f"Answer [{hits[0][0]}] [S999].",
                 "applicable_document": "Approved update", "citations": citations, "conflicts": conflicts}
 
-    sid, text = next(iter(sources.items()))
-    cite = [{"source_id": sid, "quote": " ".join(text.split()[:6])}]
-    report = {
-        "title": "Riverside Community Health Hub - Project Report",
-        "executive_summary": f"Summary [{sid}].",
-        "key_findings": [{"finding": "Budget increased", "evidence": f"See [{sid}].", "citations": cite}],
-        "risks": [{"risk": "Ground contamination", "rating": "High", "mitigation": "Remediate early", "citations": cite}],
-        "information_gaps": ["Insurance arrangements are not covered."],
-        "conflicts_noted": ["Budget differs between proposal and approved update."],
-        "recommendations": [{"recommendation": "Track remediation", "rationale": "Largest risk.", "citations": cite}],
-    }
-    if task == "report_edit":
-        report["executive_summary"] = "Shorter summary."
-        return {"report": report, "reply": "I shortened the executive summary."}
-    return report
+    if task == "report_edit_plan":
+        request = prompt.rsplit("CHANGE REQUEST:", 1)[1].lower()
+        keys = re.findall(r"^- (\w+): ", prompt, re.M)
+        picked = [k for k in keys if k.replace("_", " ") in request or k in request]
+        if "summary" in request:
+            picked.append("executive_summary")
+        if "risk" in request:
+            picked.append("risks")
+        return {"sections": picked, "reason": "Named in the request."}
+
+    if task in ("report_section", "report_section_edit"):
+        key = re.search(r"\(key (\w+)\)", prompt.rsplit("SOURCES:", 1)[1]).group(1)
+        sid, text = next(iter(sources.items()))
+        calc = re.search(r"\[(C\d+)\][^\n]*\n(Finance engine[^\n]+)", prompt)
+        visual = re.search(r"^- (scen-\S+) \(", prompt, re.M) or re.search(r"^- (line-\S+) \(", prompt, re.M)
+        out = {"body": f"### Overview\nThe {key} section [{sid}].\n- First point [{sid}].\n- Second point.",
+               "citations": [{"source_id": sid, "quote": " ".join(text.split()[:6])}],
+               "visuals": [], "tables": [], "gaps": []}
+        if calc:
+            out["citations"].append({"source_id": calc.group(1), "quote": calc.group(2)[:50]})
+        if key == "risks":
+            out["tables"] = [{"title": "Key risks", "columns": ["Risk", "Rating", "Mitigation"],
+                              "rows": [["Ground contamination", "High", f"Remediate early [{sid}]"]]}]
+        if key == "executive_summary":
+            out["report_title"] = "Riverside Community Health Hub - Feasibility assessment"
+        if key == "scenarios" and visual:
+            out["visuals"] = [{"id": visual.group(1), "chart_type": None}, {"id": "invented-chart"}]
+        if task == "report_section_edit":
+            request = prompt.rsplit("USER REQUEST:", 1)[1].strip()
+            out["body"] = f"Revised for: {request} [{sid}]."
+            if "chart" in request.lower() and visual:
+                out["visuals"] = [{"id": visual.group(1), "chart_type": "line"}]
+            out["reply"] = "Rewrote the section."
+        return out
+
+    raise AssertionError(f"unexpected task {task}")
 
 
 @pytest.fixture(scope="session")
@@ -180,7 +201,7 @@ def client():
 @pytest.fixture(autouse=True)
 def clean_db(client):
     with db.connection() as conn:
-        conn.execute("TRUNCATE users, workspaces, documents, reports, jobs, document_relations, workspace_analysis, "
+        conn.execute("TRUNCATE users, workspaces, documents, reports, report_versions, jobs, document_relations, workspace_analysis, "
                      "research_runs, external_sources CASCADE")
     client.provider.calls.clear()
     yield

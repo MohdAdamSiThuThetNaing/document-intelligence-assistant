@@ -307,3 +307,32 @@ pre.chunk { white-space: pre-wrap; font: 12.5px/1.5 var(--sans); background: #f6
 .pill.external { background: #ece8fc; color: #4b33b5; }
 .research-add { margin: 10px 0 4px; }
 .route { color: var(--ink-2); }
+
+/* Feasibility report */
+.version-pick select { margin-left: 6px; max-width: 320px; }
+.version-banner { margin-bottom: 16px; }
+.report-title { font-size: 26px; line-height: 1.25; margin: 6px 0 2px; }
+.report-section { border-top: 1px solid var(--rule-soft); padding-top: 18px; margin-top: 22px; }
+.section-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.section-head h2 { font-size: 19px; margin: 0; flex: 1 1 auto; }
+.sec-num { color: var(--accent); margin-right: 10px; font-variant-numeric: tabular-nums; }
+.section-actions { display: flex; gap: 14px; }
+.pill.changed { background: #e6f0ff; color: #1f4fa3; }
+.report-visual { margin: 18px 0; }
+.report-visual figcaption { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+.table-wrap { overflow-x: auto; }
+.text-table { border-collapse: collapse; font-size: 14px; width: 100%; }
+.text-table th, .text-table td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--rule-soft); }
+.text-table thead th { color: var(--muted); font-size: 13px; }
+.section-sources { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.section-sources ul { padding-left: 18px; }
+.warn-inline { color: #a35a00; }
+.section-editor { width: 100%; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px; border: 1px solid var(--rule); border-radius: 4px; }
+.editor-actions { display: flex; gap: 8px; }
+.refs { list-style: none; padding: 0; margin: 0 0 12px; }
+.refs li { padding: 4px 0; font-size: 14px; }
+.refs li.flash, .refs li:target { background: #fff7d6; }
+.revise-scope { font-size: 13px; background: var(--surface-2, #f3f5f8); padding: 6px 10px; border-radius: 4px; margin-bottom: 6px; }
+.paper-bar { flex-wrap: wrap; gap: 10px; }
+.paper-actions .ghost { white-space: nowrap; }
+.version-pick { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
