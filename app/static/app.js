@@ -292,6 +292,10 @@ async function refreshJobs() {
   const editJob = list.find((j) => j.id === pendingEditJob);
   if (editJob) updateEditStatus(editJob);
   if (docsChanged) loadDocuments();
+  if (list.some((j) => j.status === "succeeded" && ["analyze", "research", "ingest", "reindex"].includes(j.kind) && !suggestedFor.has(j.id))) {
+    list.forEach((j) => suggestedFor.add(j.id));
+    loadSuggestions();
+  }
   if (list.some((j) => j.status === "queued" || j.status === "running")) jobTimer = setTimeout(refreshJobs, 1200);
 }
 
@@ -618,13 +622,13 @@ function groupCitations(citations) {
   const groups = new Map();
   for (const c of citations) {
     if (!groups.has(c.source_id)) groups.set(c.source_id, { ...c, quotes: [] });
-    groups.get(c.source_id).quotes.push({ quote: c.quote, location: c.location, verified: c.verified });
+    groups.get(c.source_id).quotes.push({ quote: c.quote, location: c.location, verified: c.verified, match: c.match });
   }
   return [...groups.values()];
 }
 
 function sourceCard(c) {
-  const quotes = c.quotes || [{ quote: c.quote, location: c.location, verified: c.verified }];
+  const quotes = c.quotes || [{ quote: c.quote, location: c.location, verified: c.verified, match: c.match }];
   const several = quotes.length > 1;
   const status = c.kind === "external" ? '<span class="pill external">External</span> '
     : c.kind === "analysis" ? "Document analysis · " : c.status ? `${STATUS_LABEL[c.status] || esc(c.status)} · ` : "";
@@ -634,7 +638,8 @@ function sourceCard(c) {
       <span class="source-loc">${status}${several ? `${quotes.length} quotes` : esc(quotes[0].location)}</span>
       ${quotes.map((q) => `${several ? `<span class="quote-loc">${esc(q.location)}</span>` : ""}
         ${q.quote ? `<blockquote>${esc(q.quote)}</blockquote>` : ""}
-        ${q.verified ? "" : '<span class="unverified-note">Quote not matched word-for-word in the source</span>'}`).join("")}
+        ${!q.verified ? '<span class="unverified-note">Quote not matched word-for-word in the source</span>'
+          : q.match === "figures" ? '<span class="figures-note">Reworded; every figure matches the calculation</span>' : ""}`).join("")}
       ${c.text ? `<details class="full-passage"><summary>Show full passage</summary><pre class="chunk">${esc(c.text)}</pre></details>` : ""}
     </div>`;
 }
@@ -771,7 +776,19 @@ $("#ask-form").addEventListener("submit", (e) => {
   if (q.length < 3) { $("#answer").insertAdjacentHTML("afterbegin", '<div class="notice warn ask-error">Type a question of at least a few words.</div>'); return; }
   ask(q);
 });
-document.querySelectorAll(".suggestion[data-q]").forEach((s) => s.addEventListener("click", () => { $("#question").value = s.dataset.q; ask(s.dataset.q); }));
+$("#ask-suggestions").addEventListener("click", (e) => {
+  const b = e.target.closest(".suggestion[data-q]");
+  if (b) { $("#question").value = b.dataset.q; ask(b.dataset.q); }
+});
+
+// Suggested questions come from the workspace's own documents, analysis, calculations and research.
+async function loadSuggestions() {
+  const box = $("#ask-suggestions");
+  let list = [];
+  try { list = await api("/api/suggestions"); } catch (_) { /* keep the box empty */ }
+  box.hidden = !list.length;
+  box.innerHTML = list.map((s) => `<button class="suggestion" data-q="${esc(s.question)}" title="${esc(s.basis)}">${esc(s.question)}</button>`).join("");
+}
 
 // ---------------------------------------------------------------- report
 
@@ -781,6 +798,7 @@ let latestVersion = null;
 let editScope = null;          // section key the next change is limited to
 let pendingReportJob = null;
 let pendingEditJob = null;
+const suggestedFor = new Set();
 let openSections = new Set(["executive_summary"]);  // the others start collapsed
 let openReportId = null;
 
@@ -836,7 +854,7 @@ function sectionHtml(s, n, r, editable) {
   const counters = r._counters;
   const changed = r.version > 1 && s.changed_in === r.version;
   const cites = s.citations.length ? `<details class="section-sources"><summary>${s.citations.length} cited quote${s.citations.length > 1 ? "s" : ""}${s.citations.some((c) => !c.verified) ? ` · <span class="warn-inline">${s.citations.filter((c) => !c.verified).length} not matched word-for-word</span>` : ""}</summary>
-    <ul>${s.citations.map((c) => `<li><span class="doc-ref">${esc(c.source_id)}</span> “${esc(c.quote)}” ${c.verified ? "" : '<span class="warn-inline">not matched</span>'}</li>`).join("")}</ul></details>` : "";
+    <ul>${s.citations.map((c) => `<li><span class="doc-ref">${esc(c.source_id)}</span> “${esc(c.quote)}” ${!c.verified ? '<span class="warn-inline">not matched</span>' : c.match === "figures" ? '<span class="figures-note">figures match</span>' : ""}</li>`).join("")}</ul></details>` : "";
   const open = openSections.has(s.key);
   return `<section class="report-section ${open ? "" : "collapsed"}" data-key="${s.key}" id="sec-${s.key}">
     <header class="section-head">
@@ -1158,9 +1176,10 @@ function enterWorkspace() {
   $("#report-status").textContent = "";
   loadDocuments().catch((err) => { $("#documents").innerHTML = `<li class="register-empty">${esc(err.message)}</li>`; });
   loadMembers();
+  loadSuggestions();
   if (!$("#view-report").hidden) loadLatestReport();
   // Jobs that finished before this page opened should not trigger a reload.
-  api("/api/jobs").then((list) => { list.filter((j) => j.status === "succeeded").forEach((j) => seenFinished.add(j.id)); refreshJobs(); }).catch(() => {});
+  api("/api/jobs").then((list) => { list.filter((j) => j.status === "succeeded").forEach((j) => { seenFinished.add(j.id); suggestedFor.add(j.id); }); refreshJobs(); }).catch(() => {});
 }
 
 function signOut(message) {

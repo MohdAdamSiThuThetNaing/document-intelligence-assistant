@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import jobs, report_export, reports
+from app import jobs, report_export, reports, suggestions
 from app.auth import (
     Context, authenticate, create_token, create_user, current_user, require_role, workspaces_for,
 )
@@ -475,6 +475,12 @@ def export_report(report_id: str, format: str = "pdf", version: int | None = Non
 
 
 # --------------------------------------------------------------------------- financial calculations
+
+
+@app.get("/api/suggestions")
+def suggested_questions(ctx: Context = Viewer):
+    """Questions built from what this workspace's documents, analysis, calculations and research contain."""
+    return suggestions.suggestions(ctx.workspace_id)
 
 
 @app.get("/api/finance")

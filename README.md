@@ -46,7 +46,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Vector storage and semantic search            | PostgreSQL + pgvector with an HNSW cosine index                                                                                                                                                            | `app/schema.sql`                                 |
 | Relevant information retrieval                | Hybrid search: vector similarity + PostgreSQL full-text search, merged with Reciprocal Rank Fusion, with a relevance threshold and per-document diversity                                                  | `app/rag/retrieve.py`                            |
 | Answers grounded in the documents             | The model answers only from numbered sources and must cite each statement                                                                                                                                  | `app/rag/answer.py`                              |
-| Accurate source references                    | Every citation shows document, approval status, page/section and a verbatim quote; the quote is **verified in code** against the cited passage                                                             | `app/rag/grounding.py`                           |
+| Accurate source references                    | Every citation shows document, approval status, page/section and a verbatim quote; the quote is **verified in code** against the cited passage. A quote of a finance-engine result may be reworded only if every figure in it (at least two) is in the engine's result; such quotes are labelled "figures match" | `app/rag/grounding.py`                           |
 | Prevention of unsupported answers             | (1) No relevant evidence → "not found" without calling the model. (2) The model must return `not_found` when sources are silent. (3) If no citation can be verified, the answer is replaced by "not found" | `answer.py`, `grounding.py`                      |
 | Conflicting information and document versions | A document register ranks documents by authority (approved > proposed/draft, then newer date). Conflicts are returned as structured data: each value, its source, and which one applies and why            | `retrieve.py` → `document_register`, `answer.py` |
 | Acknowledging unavailable information         | `information_gaps` list and a "Not available in the documents" panel                                                                                                                                       | `answer.py`, `app/static/app.js`                 |
@@ -72,6 +72,7 @@ Built by **Si Thu Thet Naing (Adam)** for the AEC Group / Nutrition Depot techni
 | Conversational editing | A request ("Rewrite the executive summary for senior management", "Expand the risk assessment", "Add a comparison chart") first goes to a planner that names the affected sections; only those are rewritten, with fresh evidence (so a newly uploaded spreadsheet is used). Every other section is copied unchanged. "Ask to change" limits a request to one section. Runs as a background job | `plan_edit`, `revise_report` |
 | Manual editing | "Edit text" changes a section by hand; citations whose markers remain are kept, unknown markers are flagged | `edit_section_text` |
 | Versions | Every generation, edit and restore is a stored version with the request and the sections it changed. Older versions can be viewed, exported and restored (a restore is a new version; nothing is deleted). Existing source ids keep their meaning across versions | `report_versions` table, `merge_pool` |
+| Suggested questions | Built from the workspace, with no model call and no fixed list: a stated budget or delivery period, a supersedes relation, a conflict, a workbook scenario switch, a data-table series, a risk register, research findings, an open gap. New documents bring new suggestions | `app/suggestions.py` |
 | Export | PDF (reportlab) and Word (python-docx) with a cover page, contents, numbered sections, figures (matplotlib), tables with source captions and grouped references; also Markdown. Any version can be exported | `app/report_export.py` |
 
 ### 1.4 Submission requirements
@@ -713,6 +714,7 @@ app/
     answer.py          Grounded answers, conflicts, gaps
     grounding.py       Citation verification, exact cell range per quote
   reports.py           Feasibility report: sections, chart catalogue, scoped edits, versions
+  suggestions.py       Suggested questions from the workspace's own content
   report_export.py     PDF (reportlab) and Word (python-docx) export with charts (matplotlib)
   analysis.py          Workspace analysis: relationships, conflicts, information gaps
   finance/formula.py   Excel formula parser and evaluator
@@ -729,7 +731,7 @@ app/
   ingestion/tabular.py     Excel and CSV extraction (cell ranges, formulas, missing values)
   ingestion/validation.py  Upload checks (type by content, size, safe file names)
   static/              Web UI (HTML, CSS, JS, icons)
-tests/                 pytest suite (131 tests)
+tests/                 pytest suite (137 tests)
 scripts/check_research.py  Live check of the ABS Data API from your machine
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)
 scripts/make_samples.py
@@ -775,6 +777,7 @@ also need `X-Workspace-Id`.
 | GET    | `/api/finance`                             | Excel check, scenarios, growth and CAGR      |
 | GET    | `/api/analysis`                            | Relationships, conflicts and gaps            |
 | POST   | `/api/analysis`                            | Run the workspace analysis again (`202` job) |
+| GET    | `/api/suggestions`                         | Suggested questions for this workspace       |
 | GET    | `/api/research`                            | Latest research run, findings and external sources |
 | POST   | `/api/research`                            | Run external research (`202` job)            |
 | POST   | `/api/research/sources`                    | `{"url"}` → add a page from an allowed site  |

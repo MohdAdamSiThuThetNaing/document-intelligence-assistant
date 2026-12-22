@@ -67,27 +67,28 @@ SECTIONS: tuple[SectionSpec, ...] = (
     SectionSpec("historical", "Historical visitor analysis",
                 "Historical visitor numbers and spend: levels, growth rates and missing years, taking every figure "
                 "from the calculation results (C sources). Summarise the trend; the table carries the year-by-year "
-                "detail, so do not list every year-on-year change.",
+                "detail, so do not list every year-on-year change. Do not use external (E) sources here: they belong to the research findings.",
                 ("historical visitor statistics visits by year", "visitor spend and nights by year"), words=250),
     SectionSpec("financial", "Financial feasibility analysis",
                 "Capital cost and funding status, the revenue and operating cost assumptions behind the model, the "
                 "base case result, and the model's limitations. Every figure from C or document sources. Leave the "
                 "scenario-by-scenario comparison to the scenario comparisons section, and do not repeat the budget "
-                "split by component (it is in the background section).",
+                "split by component (it is in the background section). Do not use external (E) sources here: they belong to the research findings.",
                 ("capital cost budget funding sources", "revenue operating costs assumptions financial model",
                  "financial assumptions limitations"), words=300),
     SectionSpec("scenarios", "Scenario comparisons",
                 "Compare the downside, base and upside scenarios using the calculation results (C sources): what "
                 "drives the differences, the totals, the range of outcomes and which case the model file was saved "
-                "with. The chart and the totals table carry the numbers: do not repeat them year by year.",
+                "with. The chart and the totals table carry the numbers: do not repeat them year by year. Do not use external (E) sources here: they belong to the research findings.",
                 ("scenario downside base upside assumptions",), words=250),
     SectionSpec("risks", "Risk assessment",
                 "The key risks with likelihood and impact as stated in the documents, their mitigation, owners and "
-                "residual concerns. Put the risks in one table and keep the text to what the table does not show.",
+                "residual concerns. Put the risks in one table, fill every cell of it, and keep the text to what the "
+                "table does not show. Do not use external (E) sources here: they belong to the research findings.",
                 ("project risks likelihood impact rating", "risk mitigation strategies owners"), words=200),
     SectionSpec("technical", "Technical and compliance considerations",
                 "Technical requirements, standards, accessibility, planning and environmental approvals and other "
-                "compliance obligations, and what is still open. Use one table for the status of each control.",
+                "compliance obligations, and what is still open. Use one table for the status of each control. Do not use external (E) sources here: they belong to the research findings.",
                 ("technical requirements standards specifications", "compliance planning approvals accessibility environmental"),
                 words=200),
     SectionSpec("recommendations", "Recommendations",
@@ -407,6 +408,20 @@ def _others(sections: list[dict], exclude: str) -> str:
     return "\n\n".join(parts) or "(none yet)"
 
 
+def _square(table: dict) -> dict:
+    """Every row gets one cell per column: short rows are padded with 'Not stated' (never left
+    blank, which reads as an answer), long rows have their extra cells joined into the last column."""
+    n = len(table["columns"])
+    rows = []
+    for row in table.get("rows", []):
+        cells = [str(c) for c in row]
+        if len(cells) > n:
+            cells = cells[:n - 1] + ["; ".join(cells[n - 1:])]
+        cells += ["Not stated"] * (n - len(cells))
+        rows.append([c if c.strip() else "Not stated" for c in cells])
+    return {**table, "rows": rows}
+
+
 def _finish_section(spec: SectionSpec, out: dict, pool: list[Source], catalogue: dict, version: int,
                     keep_visuals: list[dict] | None = None) -> dict:
     known = {s.source_id for s in pool}
@@ -421,7 +436,7 @@ def _finish_section(spec: SectionSpec, out: dict, pool: list[Source], catalogue:
         "key": spec.key, "title": spec.title, "body": body,
         "citations": check_citations(out.get("citations", []), pool),
         "visuals": _resolve_visuals(out.get("visuals", []), catalogue, spec.key, keep_visuals) if spec.visuals else [],
-        "tables": out.get("tables", []),
+        "tables": [_square(t) for t in out.get("tables", []) if t.get("columns")],
         "gaps": out.get("gaps", []),
         "unknown_refs": unknown,
         "words": len(MARKER_RE.sub("", body).split()),

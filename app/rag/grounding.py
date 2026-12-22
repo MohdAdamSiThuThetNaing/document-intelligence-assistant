@@ -20,6 +20,32 @@ class Citation(BaseModel):
     quote: str = Field(description="Short verbatim quote copied from that source")
 
 
+_NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?%?")
+
+
+def _numbers(text: str) -> list[str]:
+    out = []
+    for n in _NUMBER.findall(text):
+        n = n.replace(",", "")
+        if n.endswith("%"):
+            out.append(n)
+            continue
+        try:
+            value = float(n)
+        except ValueError:
+            continue
+        out.append(f"{value:g}" if abs(value) < 1e15 else n)
+    return out
+
+
+def figures_in_text(quote: str, text: str) -> bool:
+    """For finance-engine results: the quote carries at least two figures and every one of them
+    appears in the engine's text (years and amounts alike), so a reworded quote cannot carry a
+    number the engine did not calculate."""
+    wanted = _numbers(quote)
+    return len(wanted) >= 2 and set(wanted) <= set(_numbers(text))
+
+
 def check_citations(citations: list[dict], sources: list[Source]) -> list[dict]:
     by_id = {s.source_id: s for s in sources}
     checked = []
@@ -30,7 +56,11 @@ def check_citations(citations: list[dict], sources: list[Source]) -> list[dict]:
         # Passages and calculation results are checked against their text; facts also against their quote.
         quote = source.extra.get("quote") if source.kind == "fact" else None
         haystack = f"{quote} {source.text}" if quote else source.text
-        entry = {**source.to_dict(), "quote": c["quote"], "verified": quote_in_text(c["quote"], haystack)}
+        verified = quote_in_text(c["quote"], haystack)
+        entry = {**source.to_dict(), "quote": c["quote"], "verified": verified}
+        if not verified and source.kind == "calc" and figures_in_text(c["quote"], source.text):
+            # A calculation result quoted with different wording: every figure is in the engine's result.
+            entry["verified"], entry["match"] = True, "figures"
         ref = precise_ref(c["quote"], source.text) if entry["verified"] else None
         if ref and ref != source.cell_range:
             entry["cell_range"] = ref

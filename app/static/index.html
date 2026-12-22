@@ -139,13 +139,7 @@
         <span id="conversation-state" class="hint" hidden></span>
         <button type="button" id="new-conversation" class="textlink" hidden>New conversation</button>
       </div>
-      <div class="suggestions" aria-label="Assessment questions">
-        <button class="suggestion" data-q="What is the currently approved project budget?">What is the currently approved project budget?</button>
-        <button class="suggestion" data-q="What is the revised project completion period?">What is the revised project completion period?</button>
-        <button class="suggestion" data-q="What changed between the original proposal and the approved project update?">What changed between the proposal and the approved update?</button>
-        <button class="suggestion" data-q="What are the key project risks and recommended mitigation strategies?">What are the key risks and mitigation strategies?</button>
-        <button class="suggestion" data-q="Who is the assigned project manager?">Who is the assigned project manager?</button>
-      </div>
+      <div class="suggestions" id="ask-suggestions" aria-label="Suggested questions"></div>
       <div id="answer" aria-live="polite">
         <div class="empty">
           <p>Answers come only from the documents in the register. Each statement is cited, conflicting versions are flagged, and questions the documents can't answer are reported as not found. Follow-up questions ("and in the upside case?") continue the conversation.</p>
