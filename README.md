@@ -14,7 +14,7 @@ The second assignment extends the Document Intelligence Assistant of the first (
 version: https://youtu.be/349MQXlqb5E) with the fictional Regional Sports and Visitor Precinct
 documents (Toowoomba, Queensland).
 
-**Demo video (second assignment):** _link added after recording_ · **Architecture:**
+**Demo video (second assignment):** https://youtu.be/zGM2bY0Shjo · **Architecture:**
 [`docs/architecture.png`](docs/architecture.png) · **Test results:** [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md)
 · **Generated report:** [`docs/report/`](docs/report/)
 
