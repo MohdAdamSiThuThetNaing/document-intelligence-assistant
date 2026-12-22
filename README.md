@@ -825,6 +825,7 @@ app/
 tests/                 pytest suite (139 tests)
 scripts/check_research.py  Live check of the ABS Data API from your machine
 scripts/test_report.py     Runs the tests and writes docs/TEST_RESULTS.md by testing area
+scripts/export_report.py   Writes the latest report to docs/report/ as PDF and Word
 scripts/evaluate.py        Evaluation harness (answer keys in eval/)
 docs/                      Architecture and pipeline diagrams, test results, generated report
 scripts/evaluate.py    Evaluation harness (scores answers against the answer key)

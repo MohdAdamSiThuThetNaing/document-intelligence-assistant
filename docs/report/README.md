@@ -8,6 +8,9 @@ eight fictional Regional Sports and Visitor Precinct documents.
 | `Feasibility_Assessment.pdf` | Business report → Generate feasibility report → Download PDF |
 | `Feasibility_Assessment.docx` | Same version → Download Word |
 
+Or from the command line, for the most recently updated report: `python scripts/export_report.py`
+(`--list` to choose another report, `--version n` for an earlier version).
+
 Generated with Gemini on the documents only (plus the ABS research run). The figures, charts and
 tables come from the finance engine; the report's version number and verification count are on
 its cover page.
