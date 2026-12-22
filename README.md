@@ -607,6 +607,18 @@ allowed site. Findings and sources are labelled External.
 
 ### Demo script (screen recording)
 
+The video can be recorded automatically: `scripts/record_demo.py` drives the running application in
+a browser through the steps below, with on-screen captions and a visible pointer, and speeds up the
+waiting time in the final video. Everything shown is produced live by the application from the
+uploaded documents; nothing is scripted except the clicks and the questions typed.
+
+```bash
+pip install playwright && python -m playwright install chromium   # once; ffmpeg is also needed
+python scripts/record_demo.py --docs /path/to/the/eight/documents
+# → recordings/demo.mp4 (1920x1080), recordings/demo.srt (captions with times), downloaded reports
+```
+
+
 About eight minutes. Start with a new workspace and the eight documents in a folder.
 
 1. **Architecture (1 min).** Show `docs/architecture.png`: security layer, router, background jobs,
